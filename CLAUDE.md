@@ -45,7 +45,9 @@ not the owner.
   one-class pass pays only for the class booked with it (`wixBookedWith_`: the buyer's Wix
   booking made within two days of the purchase, read via `wixBookings_`; End = that session's
   day, shown in ForClass), else it's good for Config `wixPassDays` (14). Wix lists every old
-  drop-in as "active" forever, so without this they'd be unused credits. Buyers
+  drop-in as "active" forever, so without this they'd be unused credits. (Checked 2026-11-30:
+  Wix's APIs have no key from a plan order to the booking it paid for — not on the order, the
+  booking, or Benefit Programs transactions — so the email + time match is the best available.) Buyers
   are matched by Wix login email (`member` read, needs the key's "Read Members"; cached 6 h).
   Without that permission the rows are written unmatched. In practice almost everyone pays by
   Venmo; Wix "Single Class" purchases (online drop-ins) are what matters, so they aren't charged twice.
