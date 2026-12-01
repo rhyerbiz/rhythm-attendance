@@ -21,6 +21,10 @@ const WIX_READS = {
   orders: { method: 'get', path: '/pricing-plans/v2/orders' },
   sites: { method: 'post', path: '/site-list/v2/sites/query', account: true }, // finds wixSiteId
   member: { method: 'get', path: '/members/v1/members/{id}' }, // a plan buyer's login email (needs "Read Members")
+  // Bookings (who booked which session, and how it was paid). Wix's docs give two spellings of the
+  // path; wixBookings_ uses whichever answers. Query only: nothing here can book or cancel.
+  bookings: { method: 'post', path: '/_api/bookings-reader/v2/extended-bookings/query' },
+  bookingsAlt: { method: 'post', path: '/bookings/bookings-reader/v2/extended-bookings/query' },
 };
 const WIX_PREVIEW_TAB = 'Wix preview';
 const WIX_MAX_PAGES = 20;
@@ -133,6 +137,34 @@ function wixFindSite_(props) {
     : 'No sites found for this account. Check wixAccountId, and that the key can read site data.'], ['Site', 'Address', 'Paid plan', 'Site ID']];
   sites.forEach(function (s) { rows.push([s.displayName || s.name || '', s.viewUrl || '', s.premium ? 'yes' : '', s.id]); });
   return rows;
+}
+
+/** Bookings with a session starting on or after `fromUtc` ('yyyy-MM-ddTHH:mm:ss.sssZ'), newest first. */
+function wixBookings_(fromUtc) {
+  const props = PropertiesService.getScriptProperties();
+  const names = props.getProperty('wixBookingsPath') === 'bookingsAlt' ? ['bookingsAlt', 'bookings'] : ['bookings', 'bookingsAlt'];
+  let lastErr = null;
+  for (let n = 0; n < names.length; n++) {
+    try {
+      const out = [];
+      let cursor = null;
+      for (let page = 0; page < WIX_MAX_PAGES; page++) {
+        const q = cursor ? { cursorPaging: { cursor: cursor } }
+          : { filter: { 'booking.startDate': { $gte: fromUtc } }, sort: [{ fieldName: 'booking.startDate', order: 'DESC' }], cursorPaging: { limit: 100 } };
+        const r = wixRead_(names[n], { query: q });
+        (r.extendedBookings || []).forEach(function (x) { if (x.booking) out.push(x.booking); });
+        const meta = r.pagingMetadata || {};
+        cursor = meta.cursors && meta.cursors.next;
+        if (!cursor) break;
+      }
+      props.setProperty('wixBookingsPath', names[n]);
+      return out;
+    } catch (e) {
+      lastErr = e;
+      if (e.status !== 404) throw e;
+    }
+  }
+  throw lastErr;
 }
 
 function wixOrders_() {
@@ -364,6 +396,47 @@ function wixTest() {
       counts[k] = (counts[k] || 0) + 1;
     });
     return Object.keys(counts).sort().map(function (k) { return k.split('\u0001').concat([counts[k]]); });
+  });
+
+  // Bookings: can an online "Single Class" be tied to the session it was bought for? No names or
+  // emails are written: only dates, class names and how each booking was paid.
+  let bookings = null;
+  section('Bookings since Jan 1 (counts only)', ['Paid with', 'Payment', 'Booking', 'Bookings'], function () {
+    bookings = wixBookings_(Utilities.formatDate(now, 'UTC', 'yyyy') + '-01-01T00:00:00.000Z');
+    const counts = {};
+    bookings.forEach(function (b) {
+      const k = [b.selectedPaymentOption || '', b.paymentStatus || '', b.status || ''].join('\u0001');
+      counts[k] = (counts[k] || 0) + 1;
+    });
+    return Object.keys(counts).sort().map(function (k) { return k.split('\u0001').concat([counts[k]]); });
+  });
+  section("One booking's payment fields (no names)", ['Field', 'Value'], function () {
+    const b = (bookings || []).filter(function (x) { return /MEMBERSHIP/.test(x.selectedPaymentOption || ''); })[0] || (bookings || [])[0];
+    if (!b) return [];
+    const rows = [['(all fields)', Object.keys(b).sort().join(', ')]];
+    Object.keys(b).filter(function (k) { return /pay|plan|member|benefit|order|price|bookedEntity/i.test(k); }).forEach(function (k) {
+      const v = k === 'bookedEntity' ? { title: b.bookedEntity.title, slot: b.bookedEntity.slot && { startDate: b.bookedEntity.slot.startDate, serviceId: b.bookedEntity.slot.serviceId } } : b[k];
+      rows.push([k, JSON.stringify(v).slice(0, 400)]);
+    });
+    return rows;
+  });
+  section('Single Class purchases and the class booked with them', ['Bought', 'Booked class', 'Session', 'Paid with', 'Booking'], function () {
+    if (!bookings) return [['Bookings could not be read (above).']];
+    const dayOf = function (iso) { return iso ? Utilities.formatDate(new Date(iso), tz, 'yyyy-MM-dd') : ''; };
+    return wixOrders_().filter(function (o) {
+      return /single class/i.test(o.planName || '') && ['ACTIVE', 'ENDED'].indexOf(String(o.status)) >= 0;
+    }).map(function (o) {
+      const email = (o.buyer || {}).memberId ? wixMemberEmail_(o.buyer.memberId) : '';
+      const bought = new Date(o.createdDate || o.startDate).getTime();
+      // Their bookings made within two days of buying it, closest first.
+      const near = bookings.filter(function (b) {
+        return email && String((b.contactDetails || {}).email || '').trim().toLowerCase() === email &&
+          Math.abs(new Date(b.createdDate).getTime() - bought) < 2 * day;
+      }).sort(function (a, b) { return Math.abs(new Date(a.createdDate) - bought) - Math.abs(new Date(b.createdDate) - bought); });
+      const b = near[0];
+      return b ? [dayOf(o.createdDate || o.startDate), (b.bookedEntity || {}).title || '', ((b.bookedEntity || {}).slot || {}).startDate || b.startDate || '', b.selectedPaymentOption || '', b.status || '']
+        : [dayOf(o.createdDate || o.startDate), email ? '(no booking by them within 2 days)' : '(buyer has no email)', '', '', ''];
+    });
   });
 
   // One lookup, to show whether buyers can be matched to students. The email itself isn't shown.

@@ -64,6 +64,7 @@ scripts/push.js          clasp push (+ redeploy) to the dev or prod Apps Script 
 deploy/dev.json, prod.json   clasp user, script ID and web app deployment ID per copy
 docs/SETUP.md            deployment and owner how-to
 docs/TESTING.md          what a fellow student tries on the dev copy, and how to report problems
+docs/KIDS_AND_TOTEM.md   design note (not built): kids ticked in on the studio page, then fobs on the totem
 ```
 
 ## Architecture rules
