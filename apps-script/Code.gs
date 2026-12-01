@@ -840,6 +840,17 @@ function sendWeeklySummary() {
     section('Classes', s.sessions.map(function (x) {
       return '<li>' + esc(x.day) + ' · ' + esc(x.name) + ' — ' + x.count + '</li>';
     })),
+    // Kids: only once there are any, in their own section (attendance only; nothing is charged).
+    s.kidSessions.length || s.lapsedKids.length || s.newKids.length ?
+      '<h2 style="margin:26px 0 4px;font-size:17px">Kids</h2>' +
+      '<p style="margin:0;color:#555">' + s.kidVisits + ' check-ins across ' + s.kidSessions.length + ' kids\' classes.</p>' +
+      section("Kids' classes", s.kidSessions.map(function (x) {
+        return '<li>' + esc(x.day) + ' · ' + esc(x.name) + ' — ' + x.count + ': ' + esc(x.who.join(', ')) + '</li>';
+      })) +
+      (s.newKids.length ? section('New kids this week', s.newKids.map(function (n) { return '<li>' + esc(n) + '</li>'; })) : '') +
+      (s.lapsedKids.length ? section('Kids not seen lately', s.lapsedKids.map(function (o) {
+        return '<li>' + esc(o.name) + ' — last in ' + esc(o.last) + (o.guardian ? ' · parent: ' + esc(o.guardian) : '') + '</li>';
+      })) : '') : '',
     '<p style="margin-top:20px;color:#999;font-size:12px">Details are in the Dashboard tab of the check-in sheet.</p>',
     '</div>',
   ].join('');

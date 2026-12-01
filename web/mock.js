@@ -27,7 +27,11 @@ window.MockBackend = (function () {
     var tomorrow = DAY_LABELS[dowOf_(addDays_(now.date, 1))];
     var base = Math.ceil(now.minutes / 5) * 5;
     var rows = [];
-    if (scenario === 'one') rows.push({ ClassID: 'K1', Class: 'Dance 101', Days: today, Start: hhmm(base + 10), Minutes: 60, Teacher: 'Preview Teacher' });
+    if (scenario === 'one') {
+      rows.push({ ClassID: 'K1', Class: 'Dance 101', Days: today, Start: hhmm(base + 10), Minutes: 60, Teacher: 'Preview Teacher' });
+      // A kids' class at the same time: the sign never offers it; the studio page does.
+      rows.push({ ClassID: 'K6', Class: 'Kids Hip Hop', Days: today, Start: hhmm(base + 10), Minutes: 60, Price: 0, Kids: 'yes' });
+    }
     if (scenario === 'two') {
       rows.push({ ClassID: 'K3', Class: 'Company Practice', Days: today, Start: hhmm(base + 10), Minutes: 60, Price: 0 });
       rows.push({ ClassID: 'K1', Class: 'Dance 101', Days: today, Start: hhmm(base + 25), Minutes: 60 });
@@ -54,7 +58,11 @@ window.MockBackend = (function () {
         { Key: 'dropInPrice', Value: 20 },
       ],
       schedule: scheduleFor(scenario),
-      students: keep ? keep.students : [],
+      // Two sample kids sharing a parent, for the kids' class on the studio page.
+      students: keep ? keep.students : [
+        { StudentID: 'SK1', Name: 'Maya Rivera', Email: '', Kind: 'kid', Guardian: 'parent@example.com', FirstSeen: '2026-11-01' },
+        { StudentID: 'SK2', Name: 'Leo Rivera', Email: '', Kind: 'kid', Guardian: 'parent@example.com', FirstSeen: '2026-11-01' },
+      ],
       log: keep ? keep.log : [],
       packages: keep ? keep.packages : [],
       plans: keep ? keep.plans || [] : [],

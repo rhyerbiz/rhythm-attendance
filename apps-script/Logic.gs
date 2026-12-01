@@ -17,8 +17,10 @@ const APP_VERSION = '1.0.0';
 const SCHEMA = {
   Config: ['Key', 'Value', 'Notes'],
   // Teacher (optional): who teaches it, by name or email; it lets a teacher's own scan skip their check-in.
-  Schedule: ['ClassID', 'Class', 'Days', 'Start', 'Minutes', 'Price', 'Active', 'FirstDate', 'LastDate', 'Teacher'],
-  Students: ['StudentID', 'Name', 'Email', 'Phone', 'Venmo', 'FirstSeen', 'Notes', 'Chat', 'Passkey'],
+  // Kids = yes: a children's class, never offered from the sign; staff tick the kids in.
+  Schedule: ['ClassID', 'Class', 'Days', 'Start', 'Minutes', 'Price', 'Active', 'FirstDate', 'LastDate', 'Teacher', 'Kids'],
+  // Kind = kid: a child, with no Email of their own; Guardian = a parent's email (two: comma-separated).
+  Students: ['StudentID', 'Name', 'Email', 'Phone', 'Venmo', 'FirstSeen', 'Notes', 'Chat', 'Passkey', 'Kind', 'Guardian'],
   // By: who checked them in when it wasn't the student (an owner page link's name, or the Sheet
   // menu user's email). Blank = the student did it themselves.
   Log: ['CheckinID', 'When', 'ClassDate', 'StudentID', 'Student', 'ClassID', 'Class', 'Price', 'Source', 'Status', 'Note', 'By'],
@@ -38,7 +40,8 @@ const DEFAULT_CONFIG = {
   lateMinutesAfterEnd: 90,
   ownerEmail: '',
   lapsedAfterDays: 21,
-  wixSkip: 'Kids',
+  wixSkip: '',
+  wixKids: 'Kids',
   wixPacks: 'Single Class = 1',
   wixPassDays: 14,
   chatLink: '',
@@ -59,7 +62,8 @@ const CONFIG_NOTES = {
   pageUrl: 'The check-in page\'s address (e.g. https://checkin.yourstudio.com/). Used to show the full address for a new sign\'s NFC tag and QR code.',
   wixPacks: 'Wix pricing plans that are class passes, with how many classes each, e.g. "Single Class = 1, 10 Class Pass = 10". A purchase becomes credits, like a Packages row. Any other Wix plan counts like a Plans row (covers every class while it runs).',
   wixPassDays: 'A one-class pass bought on Wix pays for the class it was booked with (that day only). One bought without a booking is good for this many days.',
-  wixSkip: 'Wix classes to leave out of check-in: words in the class name, separated by commas (e.g. Kids, Private). "none" = take them all.',
+  wixSkip: 'Wix classes to leave out of check-in: words in the class name, separated by commas (e.g. Private). Blank or "none" = take them all. (A word that is also in wixKids is ignored here.)',
+  wixKids: "Words in a Wix class or plan name that make it a kids' class, separated by commas. Kids' classes are never offered from the sign; staff tick the kids in on the studio page.",
 };
 
 const DAY_KEYS = { mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6, sun: 7 };
@@ -71,6 +75,9 @@ function str_(v) { return v == null ? '' : String(v).trim(); }
 function num_(v, dflt) { const n = typeof v === 'number' ? v : parseFloat(str_(v).replace(/[$,]/g, '')); return isFinite(n) ? n : dflt; }
 function round2_(n) { return Math.round(n * 100) / 100; }
 function isNo_(v) { return /^(n|no|false|0|off|inactive)$/i.test(str_(v)); }
+function isYes_(v) { return /^(y|yes|true|1|on|x)$/i.test(str_(v)); }
+/** A child's Students row (Kind = kid). Kids have no email of their own; staff check them in. */
+function isKid_(s) { return !!s && /^(kid|kids|child)$/i.test(str_(s.Kind)); }
 function cleanEmail_(v) { return str_(v).toLowerCase(); }
 function validEmail_(v) { return v.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v); }
 
@@ -162,7 +169,18 @@ function classFrom_(r, cfg) {
     first: dayStr_(r.FirstDate),
     last: dayStr_(r.LastDate),
     teacher: str_(r.Teacher),
+    kids: isYes_(r.Kids),
   };
+}
+
+/** Whether a (Wix) class or plan name is a kids' one, by the words in Config wixKids. */
+function kidsName_(name, cfg) {
+  const lower = str_(name).toLowerCase();
+  return wixKidsWords_(cfg).some(function (w) { return lower.indexOf(w) >= 0; });
+}
+
+function wixKidsWords_(cfg) {
+  return str_(cfg.wixKids).toLowerCase().split(',').map(function (w) { return w.trim(); }).filter(String);
 }
 
 /**
@@ -174,7 +192,12 @@ function classFrom_(r, cfg) {
  */
 function classesFrom_(book, cfg) {
   const ok = function (c) { return c.name && c.start != null && c.days.length; };
-  const wix = (book.wixSchedule || []).map(function (r) { return classFrom_(r, cfg); }).filter(ok);
+  // (A Wix tab written before kids' classes existed has no Kids column: the name decides.)
+  const wix = (book.wixSchedule || []).map(function (r) {
+    const c = classFrom_(r, cfg);
+    if (kidsName_(c.name, cfg)) c.kids = true;
+    return c;
+  }).filter(ok);
   const inWix = {};
   wix.forEach(function (c) { inWix[c.name.toLowerCase()] = true; });
   const typed = (book.schedule || []).map(function (r) { return classFrom_(r, cfg); })
@@ -213,17 +236,21 @@ function wixScheduleRows_(sessions, services, cfg) {
     const id = 'W' + str_(s.serviceId).replace(/-/g, '').slice(0, 8) + '-' + hhmm.replace(':', '');
     if (seen[day + '|' + id]) return;
     seen[day + '|' + id] = true;
+    // Kids' classes: attendance only for now (free unless the Wix service has a price).
+    const kids = kidsName_(name, cfg);
+    const price = svc.price == null ? (kids ? 0 : '') : svc.price;
     rows.push({
       ClassID: id,
       Class: name,
       Days: DAY_LABELS[dowOf_(day)],
       Start: hhmm,
       Minutes: end != null && end > start ? end - start : 60,
-      Price: svc.price == null ? '' : svc.price,
+      Price: price,
       Active: 'yes',
       FirstDate: day,
       LastDate: day,
       Teacher: str_(s.teacher),
+      Kids: kids ? 'yes' : '',
       WixService: str_(s.serviceId),
     });
   });
@@ -241,9 +268,12 @@ function wixPacks_(cfg) {
   }).filter(Boolean);
 }
 
+/** wixSkip's words, minus any that are in wixKids (an older Config still says wixSkip = Kids). */
 function wixSkipWords_(cfg) {
+  const kids = wixKidsWords_(cfg);
   return str_(cfg.wixSkip).toLowerCase() === 'none' ? [] :
-    str_(cfg.wixSkip).toLowerCase().split(',').map(function (w) { return w.trim(); }).filter(String);
+    str_(cfg.wixSkip).toLowerCase().split(',').map(function (w) { return w.trim(); })
+      .filter(function (w) { return w && kids.indexOf(w) < 0; });
 }
 
 /**
@@ -273,7 +303,10 @@ function wixPurchaseRows_(orders, emails, cfg, book, bookings) {
     const plan = str_(o.planName);
     const lower = plan.toLowerCase();
     if (!plan || !dayStr_(o.start) || skip.some(function (w) { return lower.indexOf(w) >= 0; })) return;
-    const pack = packs.filter(function (p) { return lower.indexOf(p.name) >= 0; })[0];
+    // A kids' plan is bought by a parent for a child: kept in the tab (Kind = kids) but it pays for
+    // nothing yet (kids' billing isn't decided), and never for the parent's own classes.
+    const kids = kidsName_(plan, cfg);
+    const pack = kids ? null : packs.filter(function (p) { return lower.indexOf(p.name) >= 0; })[0];
     const email = cleanEmail_((emails || {})[str_(o.memberId)]);
     const student = email ? findStudentByEmail_(book || {}, email) : null;
     let end = dayStr_(o.end), forClass = '';
@@ -284,7 +317,7 @@ function wixPurchaseRows_(orders, emails, cfg, book, bookings) {
     }
     rows.push({
       OrderID: str_(o.id), Student: email, Plan: plan,
-      Kind: pack ? 'package' : 'plan', Classes: pack ? pack.classes : '',
+      Kind: kids ? 'kids' : pack ? 'package' : 'plan', Classes: pack ? pack.classes : '',
       Start: dayStr_(o.start), End: end, Status: status.toLowerCase(),
       Amount: str_(o.amount) === '' ? '' : num_(o.amount, ''),
       ForClass: forClass,
@@ -333,8 +366,10 @@ function classIsOn_(c, day) {
     (!c.first || day >= c.first) && (!c.last || day <= c.last);
 }
 
+// Never a kid: a parent's email typed into a child's Email cell by mistake can't take over the
+// parent's check-in, and a parent who dances stays one person.
 function findStudentByEmail_(book, email) {
-  return (book.students || []).filter(function (s) { return cleanEmail_(s.Email) === email; })[0] || null;
+  return (book.students || []).filter(function (s) { return !isKid_(s) && cleanEmail_(s.Email) === email; })[0] || null;
 }
 
 /**
@@ -344,7 +379,7 @@ function findStudentByEmail_(book, email) {
 function resolveStudentId_(book, ref) {
   const r = str_(ref).toLowerCase();
   if (!r) return '';
-  const students = book.students || [];
+  const students = (book.students || []).filter(function (s) { return !isKid_(s); }); // kids have no packages yet
   const byEmail = students.filter(function (s) { return cleanEmail_(s.Email) === r; });
   if (byEmail.length) return str_(byEmail[0].StudentID);
   const byName = students.filter(function (s) { return str_(s.Name).toLowerCase() === r; });
@@ -376,8 +411,9 @@ function unscheduledLog_(book) {
  * picked early, so a student staying for a series checks in to all of it at once.
  */
 function todaysClasses_(classes, now, cfg) {
+  // Kids' classes are never offered from the sign (staff tick the kids in on the studio page).
   return classes.filter(function (c) {
-    return classIsOn_(c, now.date) && now.minutes <= c.start + c.minutes + cfg.lateMinutesAfterEnd;
+    return !c.kids && classIsOn_(c, now.date) && now.minutes <= c.start + c.minutes + cfg.lateMinutesAfterEnd;
   }).sort(function (a, b) { return a.start - b.start; }).map(function (c) {
     return { klass: c, open: now.minutes >= c.start - cfg.opensMinutesBefore };
   });
@@ -388,7 +424,7 @@ function nextClass_(classes, now, cfg) {
   for (let i = 0; i <= 7; i++) {
     const day = addDays_(now.date, i);
     const on = classes.filter(function (c) {
-      return classIsOn_(c, day) && (i > 0 || c.start - cfg.opensMinutesBefore > now.minutes);
+      return !c.kids && classIsOn_(c, day) && (i > 0 || c.start - cfg.opensMinutesBefore > now.minutes);
     }).sort(function (a, b) { return a.start - b.start; });
     if (on.length) return { klass: on[0], day: day };
   }
@@ -451,10 +487,12 @@ function ledgerFor_(book, cfg, studentId, today) {
         str_(a.When) < str_(b.When) ? -1 : str_(a.When) > str_(b.When) ? 1 : 0;
     });
 
+  // Kids: attendance only until the owner decides how they're billed, so a child never owes.
+  const kid = isKid_(studentById_(book, studentId));
   let charges = 0;
   const items = checkins.map(function (l) {
     const day = dayStr_(l.ClassDate);
-    const price = str_(l.Price) !== '' ? num_(l.Price, cfg.dropInPrice) :
+    const price = kid ? 0 : str_(l.Price) !== '' ? num_(l.Price, cfg.dropInPrice) :
       (str_(l.ClassID) in prices ? prices[str_(l.ClassID)] : cfg.dropInPrice);
     const item = { id: str_(l.CheckinID), day: day, className: str_(l.Class), start: startOf(str_(l.ClassID)), covered: 'free', price: 0, packageId: '' };
     if (price <= 0) return item;
@@ -900,7 +938,7 @@ function teacherView_(res) {
   (res.other || []).forEach(function (c) { people(c.people); });
   if (res.extras) res.extras = [];
   if (res.students) {
-    res.students = res.students.map(function (s) { return { id: s.id, name: s.name }; });
+    res.students = res.students.map(function (s) { return { id: s.id, name: s.name, kind: s.kind }; }); // no guardian email
     delete res.planChoices;
   }
   return res;
@@ -1157,7 +1195,7 @@ function ownerToday_(book, cfg, now) {
   const classes = allClassesToday_(book, now.date).map(function (c) {
     const mine = log.filter(function (l) { return str_(l.ClassID) === c.id; });
     mine.forEach(function (l) { seen[str_(l.CheckinID)] = true; });
-    return { id: c.id, name: c.name, time: fmtTime_(c.start), people: mine.map(person), usual: usualFor(c.name) };
+    return { id: c.id, name: c.name, time: fmtTime_(c.start), kids: !!c.kids, people: mine.map(person), usual: usualFor(c.name) };
   });
   const other = {};
   log.filter(function (l) { return !seen[str_(l.CheckinID)]; }).forEach(function (l) {
@@ -1199,6 +1237,7 @@ function ownerStudents_(book, cfg, now) {
         .map(function (l) { return dayStr_(l.ClassDate); }).sort();
       return {
         id: sid, name: str_(s.Name), email: cleanEmail_(s.Email),
+        kind: isKid_(s) ? 'kid' : '', guardian: isKid_(s) ? (guardianEmails_(s.Guardian) || []).join(', ') : '',
         plan: led.plan,
         // Plans she can end: running now or starting later.
         plans: own.filter(function (p) { return p.sid === sid && (!p.end || p.end >= now.date); }).map(function (p) {
@@ -1226,6 +1265,7 @@ function studentById_(book, id) {
 function ownerStartPlan_(book, cfg, req, now, io, who) {
   const s = studentById_(book, req.studentId);
   if (!s) return { ok: false, error: 'That student wasn\'t found.' };
+  if (isKid_(s)) return { ok: false, error: 'Plans for kids aren\'t set up yet.' };
   const plan = PLAN_CHOICES.indexOf(str_(req.plan)) >= 0 ? str_(req.plan) : '';
   if (!plan) return { ok: false, error: 'Please pick a plan.' };
   const start = str_(req.start) || now.date;
@@ -1264,6 +1304,7 @@ function ownerEndPlan_(book, cfg, req, now, io, who) {
 function ownerAddPass_(book, cfg, req, now, io, who) {
   const s = studentById_(book, req.studentId);
   if (!s) return { ok: false, error: 'That student wasn\'t found.' };
+  if (isKid_(s)) return { ok: false, error: 'Passes for kids aren\'t set up yet.' };
   const n = Math.round(num_(req.classes, 0));
   if (!(n >= 1 && n <= 100)) return { ok: false, error: 'How many classes? (1 to 100)' };
   const expires = str_(req.expires);
@@ -1312,28 +1353,45 @@ function ownerSortOut_(book, cfg, req, now, io, who) {
  */
 function ownerCheckinMany_(book, cfg, req, now, io, who) {
   const classId = str_(req.classId);
-  if (!allClassesToday_(book, now.date).some(function (c) { return c.id === classId; })) return { ok: false, error: 'That class isn\'t on today\'s schedule.' };
+  const klass = allClassesToday_(book, now.date).filter(function (c) { return c.id === classId; })[0];
+  if (!klass) return { ok: false, error: 'That class isn\'t on today\'s schedule.' };
   const ids = [].concat(req.studentIds || []).map(str_).filter(Boolean);
   const newEmail = cleanEmail_(req.email); // "Someone new?": one person typed in, with the ticks
-  if (!ids.length && !newEmail) return { ok: false, error: 'Tick someone first.' };
-  if (ids.length > 100) return { ok: false, error: 'That\'s too many at once.' };
+  // "Add a child" (kids' classes): [{name, guardian}], siblings together.
+  const newKids = [].concat(req.newKids || []).filter(function (k) { return k && (str_(k.name) || str_(k.guardian)); });
+  if (!ids.length && !newEmail && !newKids.length) return { ok: false, error: 'Tick someone first.' };
+  if (ids.length > 100 || newKids.length > KIDS_PER_REQUEST) return { ok: false, error: 'That\'s too many at once.' };
+  if (newKids.length && !klass.kids) return { ok: false, error: 'Children are added in a kids\' class.' };
+  // Every new child checked before any is written, so one mistyped email stops nothing half-done.
+  for (let i = 0; i < newKids.length; i++) {
+    if (!kidName_(newKids[i].name)) return { ok: false, error: "Please type each child's name." };
+    if (!guardianEmails_(newKids[i].guardian)) return { ok: false, error: "The parent's email for " + kidName_(newKids[i].name) + " doesn't look right." };
+  }
   const added = [], already = [];
+  let missed = '';
   if (newEmail) { // first, so a mistyped email stops everything before anyone is written
     const res = ownerCheckin_(book, { email: newEmail, name: str_(req.name), classIds: [classId] }, now, io, who);
     if (!res.ok) return { ok: false, error: !validEmail_(newEmail) ? 'That email doesn\'t look right.'
       : res.needName ? 'They\'re new: add their name too.' : res.error || 'That didn\'t work.' };
     (res.status === 'ok' ? added : already).push(str_((findStudentByEmail_(book, newEmail) || {}).Name || res.student.name).split(' ')[0]);
   }
+  newKids.forEach(function (k) {
+    const kid = addKid_(book, k, now, io, who);
+    if (!kid.ok) { missed = kid.error; return; }
+    const res = ownerCheckin_(book, { classIds: [classId] }, now, io, who, kid.student.StudentID);
+    if (res.ok) (res.status === 'ok' ? added : already).push(str_(kid.student.Name).split(' ')[0]);
+  });
   ids.forEach(function (id) {
     const s = studentById_(book, id);
-    if (!s || !cleanEmail_(s.Email)) return;
-    const res = ownerCheckin_(book, { email: cleanEmail_(s.Email), classIds: [classId] }, now, io, who);
+    if (!s || (!cleanEmail_(s.Email) && !isKid_(s))) return;
+    const res = isKid_(s) ? ownerCheckin_(book, { classIds: [classId] }, now, io, who, id)
+      : ownerCheckin_(book, { email: cleanEmail_(s.Email), classIds: [classId] }, now, io, who);
     if (!res.ok) return;
     (res.status === 'ok' ? added : already).push(str_(s.Name).split(' ')[0]);
   });
-  return Object.assign(ownerToday_(book, cfg, now), { wrote: added.length > 0,
+  return Object.assign(ownerToday_(book, cfg, now), { wrote: added.length > 0 || newKids.length > 0,
     done: (added.length ? 'Checked in ' + added.length + ': ' + added.join(', ') + '.' : 'Nobody new to check in.') +
-      (already.length ? ' Already in: ' + already.join(', ') + '.' : '') });
+      (already.length ? ' Already in: ' + already.join(', ') + '.' : '') + (missed ? ' ' + missed : '') });
 }
 
 /** Removes one of today's check-ins (a mistaken tick): Status = void, like every delete here. */
@@ -1349,18 +1407,20 @@ function ownerUndo_(book, cfg, req, now, io, who) {
 /** "Check someone in" on the owner page: the menu's rules (any class today, Source = owner). */
 function ownerCheckinFromPage_(book, cfg, req, now, io, who) {
   let email = cleanEmail_(req.email);
+  let kid = null;
   if (str_(req.studentId)) {
     const s = studentById_(book, req.studentId);
     if (!s) return { ok: false, error: 'That student wasn\'t found.' };
     email = cleanEmail_(s.Email);
+    if (isKid_(s)) kid = s;
   }
   const ids = [].concat(req.classIds || []).map(str_).filter(Boolean);
   if (!ids.length) return { ok: false, error: 'Pick a class.' };
-  const res = ownerCheckin_(book, { email: email, name: str_(req.name), classIds: ids }, now, io, who);
+  const res = ownerCheckin_(book, { email: email, name: str_(req.name), classIds: ids }, now, io, who, kid ? kid.StudentID : '');
   if (!res.ok) return res;
   const done = res.checkins.map(function (c) { return c.name + (c.already ? ' (already in)' : ''); }).join(', ');
   return Object.assign(ownerToday_(book, cfg, now), { wrote: res.status === 'ok',
-    done: ((findStudentByEmail_(book, email) || {}).Name || res.student.name) + ': ' + done + '.' });
+    done: (kid ? str_(kid.Name) : (findStudentByEmail_(book, email) || {}).Name || res.student.name) + ': ' + done + '.' });
 }
 
 // --------------------------------- passkeys ---------------------------------
@@ -1421,8 +1481,51 @@ function passkeySaved_(book, req, io) {
  * at the door). Same rules as the page, except any class today can be picked
  * at any time of day. Only Code.gs calls this; the web API can't reach it.
  */
-function ownerCheckin_(book, req, now, io, by) {
-  return checkin_(book, configFrom_(book.config), req, now, io, { anyTimeToday: true, source: 'owner', by: str_(by) });
+function ownerCheckin_(book, req, now, io, by, studentId) {
+  return checkin_(book, configFrom_(book.config), req, now, io, { anyTimeToday: true, source: 'owner', by: str_(by), studentId: str_(studentId) });
+}
+
+// ----------------------------------- kids -----------------------------------
+//
+// A child is a Students row with Kind = kid, a Name, no Email, and a Guardian (a parent's email,
+// or two, comma-separated). Siblings share a Guardian, not an Email, so the email lookup never
+// finds a kid. Staff add and tick kids in on the studio page; the sign never offers a kids' class.
+
+const KIDS_PER_REQUEST = 10;
+
+/** 'a@x.com, b@y.com' → cleaned emails, or null if any of them doesn't look right. '' → []. */
+function guardianEmails_(v) {
+  const list = str_(v).split(/[,;\s]+/).map(cleanEmail_).filter(Boolean);
+  return list.every(validEmail_) ? list : null;
+}
+
+/** A child's name as typed: tidied, and starting with a letter so the Sheet never reads it as a formula. */
+function kidName_(v) {
+  const s = str_(v).replace(/\s+/g, ' ').trim().slice(0, 80);
+  return /^[A-Za-zÀ-ɏ]/.test(s) ? s : '';
+}
+
+/**
+ * Adds a child (or finds the one already there with the same name and guardian, so a retry or a
+ * double tap never makes two). Returns {ok, student, isNew} or {ok: false, error}.
+ */
+function addKid_(book, kid, now, io, who) {
+  const name = kidName_(kid.name);
+  if (!name) return { ok: false, error: "Please type the child's name." };
+  const guardians = guardianEmails_(kid.guardian);
+  if (!guardians) return { ok: false, error: "The parent's email for " + name + " doesn't look right." };
+  const guardian = guardians.join(', ');
+  const same = (book.students || []).filter(function (s) {
+    return isKid_(s) && str_(s.Name).toLowerCase() === name.toLowerCase() &&
+      (guardianEmails_(s.Guardian) || []).join(', ') === guardian;
+  })[0];
+  if (same) return { ok: true, student: same, isNew: false };
+  if (io.allowNewStudent && !io.allowNewStudent()) return { ok: false, error: 'Lots of new people added just now. Please try again in a while.' };
+  const row = { StudentID: io.newId('S'), Name: name, Email: '', FirstSeen: now.stamp,
+    Notes: 'added by ' + str_(who), Kind: 'kid', Guardian: guardian };
+  (book.students = book.students || []).push(row);
+  io.append('Students', row);
+  return { ok: true, student: row, isNew: true };
 }
 
 /** Every class on today, earliest first. */
@@ -1432,6 +1535,13 @@ function allClassesToday_(book, day) {
 }
 
 function checkin_(book, cfg, req, now, io, opts) {
+  // Staff checking someone in by StudentID (a kid has no email). Only the studio page's own code
+  // sets opts.studentId, never a field of the web request.
+  if (opts.studentId) {
+    const s = studentById_(book, opts.studentId);
+    if (!s) return { ok: false, error: 'That student wasn\'t found.' };
+    return checkinStudent_(book, cfg, req, now, io, opts, s, { ok: true, source: opts.source }, null, false);
+  }
   let email = cleanEmail_(req.email);
   const name = str_(req.name).replace(/\s+/g, ' ').slice(0, 80);
   // The sign's code first, before anything is written: no code, no new student, no check-in.
@@ -1474,7 +1584,11 @@ function checkin_(book, cfg, req, now, io, opts) {
     io.append('Students', student);
     isNew = true;
   }
+  return checkinStudent_(book, cfg, req, now, io, opts, student, from, staff, isNew);
+}
 
+/** The rest of a check-in, once we know who it is. */
+function checkinStudent_(book, cfg, req, now, io, opts, student, from, staff, isNew) {
   // The chat link is only ever sent to someone who has checked in, never put in the page itself,
   // and only while they haven't joined or hidden it (Students → Chat).
   const chatMode = chatMode_(book, cfg, student);
@@ -1564,7 +1678,7 @@ function checkin_(book, cfg, req, now, io, opts) {
     const row = {
       CheckinID: io.newId('C'), When: now.stamp, ClassDate: now.date,
       StudentID: sid, Student: str_(student.Name), ClassID: c.id, Class: c.name,
-      Price: c.price, Source: source, Status: 'ok', Note: '', By: opts.by || '',
+      Price: isKid_(student) ? 0 : c.price, Source: source, Status: 'ok', Note: '', By: opts.by || '',
     };
     book.log.push(row);
     io.append('Log', row);
@@ -1619,6 +1733,7 @@ function studentStats_(book, cfg, today) {
     const last = days[days.length - 1] || '';
     return {
       id: sid, name: str_(s.Name), email: cleanEmail_(s.Email), venmo: str_(s.Venmo).replace(/^@/, ''),
+      kid: isKid_(s), guardian: isKid_(s) ? (guardianEmails_(s.Guardian) || []).join(', ') : '',
       last: last,
       visits30: days.filter(function (d) { return d >= monthAgo; }).length,
       visits: days.length,
@@ -1629,14 +1744,18 @@ function studentStats_(book, cfg, today) {
   }).sort(function (a, b) { return a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1; });
 }
 
+/** Classes held since fromDay with who came. `kids`: a kids' class (everyone in it was a child). */
 function sessionsSince_(book, fromDay) {
   const map = {};
+  const kidIds = {};
+  (book.students || []).forEach(function (s) { if (isKid_(s)) kidIds[str_(s.StudentID)] = true; });
   liveLog_(book).forEach(function (l) {
     const day = dayStr_(l.ClassDate);
     if (day < fromDay) return;
     const key = day + '|' + str_(l.ClassID) + '|' + str_(l.Class); // owner-fixed unscheduled rows may have no ClassID
-    if (!map[key]) map[key] = { day: day, name: str_(l.Class), who: [] };
+    if (!map[key]) map[key] = { day: day, name: str_(l.Class), who: [], kids: true };
     map[key].who.push(str_(l.Student));
+    if (!kidIds[str_(l.StudentID)]) map[key].kids = false;
   });
   return Object.keys(map).map(function (k) { return map[k]; })
     .sort(function (a, b) { return a.day < b.day ? 1 : a.day > b.day ? -1 : a.name < b.name ? -1 : 1; });
@@ -1705,7 +1824,7 @@ function dashboardRows_(book, now) {
     [],
     ['Student', 'Email', 'Last visit', 'Visits (30 days)', 'Visits (all)', 'Plan', 'Credits left', 'Owes', 'Flag'],
   ];
-  stats.forEach(function (s) {
+  stats.filter(function (s) { return !s.kid; }).forEach(function (s) {
     const flags = [];
     if (s.owed > 0) flags.push('owes ' + money_(s.owed) + (s.pending ? ' (' + money_(s.pending) + ' unconfirmed)' : ''));
     if (s.hasPackage && !s.plan && s.creditsLeft <= 1) flags.push(s.creditsLeft ? '1 credit left' : 'package used up');
@@ -1713,6 +1832,14 @@ function dashboardRows_(book, now) {
     rows.push([s.name, s.email, s.last ? fmtDay_(s.last) : '', s.visits30, s.visits, s.plan,
       s.hasPackage ? s.creditsLeft : '', s.owed > 0 ? s.owed : '', flags.join('; ')]);
   });
+  const kids = stats.filter(function (s) { return s.kid; });
+  if (kids.length) {
+    rows.push([], ['Kids (attendance only: nothing is charged for now)'],
+      ['Child', 'Parent\'s email', 'Last visit', 'Visits (30 days)', 'Visits (all)', 'Flag']);
+    kids.forEach(function (s) {
+      rows.push([s.name, s.guardian, s.last ? fmtDay_(s.last) : '', s.visits30, s.visits, s.lapsed ? 'not seen lately' : '']);
+    });
+  }
   const review = reviewItems_(book);
   if (review.length) {
     rows.push([], ['To review: came for a class that wasn\'t on the schedule. In Log, fill in Class and set Status to ok (or void).'],
@@ -1721,7 +1848,7 @@ function dashboardRows_(book, now) {
   }
   rows.push([], ['Last 14 days', 'Class', 'Count', 'Who']);
   sessionsSince_(book, addDays_(now.date, -13)).forEach(function (x) {
-    rows.push([fmtDay_(x.day), x.name, x.who.length, x.who.join(', ')]);
+    rows.push([fmtDay_(x.day), x.name + (x.kids ? ' (kids)' : ''), x.who.length, x.who.join(', ')]);
   });
   return rows;
 }
@@ -1730,23 +1857,34 @@ function dashboardRows_(book, now) {
 function weeklySummary_(book, now) {
   const cfg = configFrom_(book.config);
   const stats = studentStats_(book, cfg, now.date);
-  const sessions = sessionsSince_(book, addDays_(now.date, -7));
+  const all = sessionsSince_(book, addDays_(now.date, -7));
+  const sessions = all.filter(function (x) { return !x.kids; });
+  const kidSessions = all.filter(function (x) { return x.kids; });
+  const adults = stats.filter(function (s) { return !s.kid; });
+  const view = function (x) { return { day: fmtDay_(x.day), name: x.name, count: x.who.length, who: x.who }; };
   return {
     studio: cfg.studioName,
-    sessions: sessions.map(function (x) { return { day: fmtDay_(x.day), name: x.name, count: x.who.length, who: x.who }; }),
+    sessions: sessions.map(view),
     visits: sessions.reduce(function (n, x) { return n + x.who.length; }, 0),
-    owes: stats.filter(function (s) { return s.owed > 0; }).map(function (s) {
+    // Kids' classes in their own section, not in the adult numbers.
+    kidSessions: kidSessions.map(view),
+    kidVisits: kidSessions.reduce(function (n, x) { return n + x.who.length; }, 0),
+    lapsedKids: stats.filter(function (s) { return s.kid && s.lapsed; })
+      .map(function (s) { return { name: s.name, last: fmtDay_(s.last), guardian: s.guardian }; }),
+    newKids: (book.students || []).filter(function (s) { return isKid_(s) && dayStr_(s.FirstSeen) >= addDays_(now.date, -7); })
+      .map(function (s) { return str_(s.Name); }),
+    owes: adults.filter(function (s) { return s.owed > 0; }).map(function (s) {
       return {
         name: s.name, amount: s.owed, label: money_(s.owed), pending: s.pending,
         requestUrl: s.venmo ? venmoChargeUrl_(s.venmo, s.owed, cfg.studioName + ' classes') : '',
       };
     }),
-    lowCredits: stats.filter(function (s) { return s.hasPackage && !s.plan && s.creditsLeft <= 1; })
+    lowCredits: adults.filter(function (s) { return s.hasPackage && !s.plan && s.creditsLeft <= 1; })
       .map(function (s) { return { name: s.name, creditsLeft: s.creditsLeft }; }),
-    lapsed: stats.filter(function (s) { return s.lapsed; })
+    lapsed: adults.filter(function (s) { return s.lapsed; })
       .map(function (s) { return { name: s.name, last: fmtDay_(s.last) }; }),
     review: reviewItems_(book).map(function (r) { return { name: r.name, day: fmtDay_(r.day), note: r.note }; }),
-    newStudents: (book.students || []).filter(function (s) { return dayStr_(s.FirstSeen) >= addDays_(now.date, -7); })
+    newStudents: (book.students || []).filter(function (s) { return !isKid_(s) && dayStr_(s.FirstSeen) >= addDays_(now.date, -7); })
       .map(function (s) { return str_(s.Name); }),
   };
 }

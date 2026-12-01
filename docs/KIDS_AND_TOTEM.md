@@ -1,6 +1,8 @@
 # Kids' classes and the totem — design note
 
-Status: proposal, nothing built. Written 2026-11-24; Stage 1 build spec added 2026-11-30. Two stages: a **studio-page stage** that can
+Status: **Stage 1 built 2026-11-30** (CLAUDE.md rule 11j; one change from the spec: Wix kids'
+plans are marked `Kind = kids` in the Wix purchases tab rather than filtered by name later).
+Stage 2 is design only. Written 2026-11-24. Two stages: a **studio-page stage** that can
 ship within days (the owner ticks the kids in), then the **totem** (kids tap a fob; no phone of
 their own). The totem stage reuses everything from the first stage, so nothing is thrown away.
 

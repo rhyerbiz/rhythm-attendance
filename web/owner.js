@@ -237,6 +237,7 @@
       (d.classes.length || d.other.length ? '' : '<div class="card center"><p class="muted">No classes today.</p></div>') +
       d.classes.map(function (c) {
         return '<section class="card slim"><h2>' + esc(c.time) + ' · ' + esc(c.name) +
+          (c.kids ? '<span class="tag">kids</span>' : '') +
           '<span class="n">' + c.people.length + '</span></h2>' + peopleHtml(c.people, shown) +
           '<button class="btn secondary" type="button" data-roster="' + esc(c.id) + '">Take attendance</button></section>';
       }).join('') +
@@ -275,43 +276,63 @@
     if (!c) return draw();
     var inClass = {};
     c.people.forEach(function (p) { inClass[p.studentId] = true; });
+    // A kids' class lists only kids; any other class only adults.
+    var people = state.students.students.filter(function (s) { return (s.kind === 'kid') === !!c.kids; });
     var byId = {};
-    state.students.students.forEach(function (s) { byId[s.id] = s; });
+    people.forEach(function (s) { byId[s.id] = s; });
     var usual = c.usual.filter(function (id) { return byId[id]; }).map(function (id) { return byId[id]; });
     var isUsual = {};
     usual.forEach(function (s) { isUsual[s.id] = true; });
-    var rest = state.students.students.filter(function (s) { return !isUsual[s.id]; });
+    var rest = people.filter(function (s) { return !isUsual[s.id]; });
     var row = function (s) {
       var here = inClass[s.id];
-      return '<label class="pick' + (here ? ' done' : '') + '" data-name="' + esc((s.name + ' ' + (s.email || '')).toLowerCase()) + '">' +
+      // Search finds a child by a parent's email too (admins only: teachers never get it).
+      return '<label class="pick' + (here ? ' done' : '') + '" data-name="' + esc((s.name + ' ' + (s.email || '') + ' ' + (s.guardian || '')).toLowerCase()) + '">' +
         '<input type="checkbox" value="' + esc(s.id) + '"' + (here ? ' checked disabled' : '') + '>' +
-        '<span class="pname">' + esc(s.name) + '</span>' + (here ? '<span class="time">in</span>' : '') + '</label>';
+        '<span class="pname">' + esc(s.name) + (s.guardian ? '<span class="by">' + esc(s.guardian) + '</span>' : '') + '</span>' +
+        (here ? '<span class="time">in</span>' : '') + '</label>';
     };
+    var kidInput = function (n) { return '<input class="kname" autocomplete="off" aria-label="Child ' + n + '\'s name" placeholder="Child\'s name">'; };
     render(noteHtml(msg) + '<p><button class="linkish" id="back" type="button">‹ Today</button></p>' +
       '<div class="headline"><h1>' + esc(c.name) + '</h1><p class="muted small">' + esc(c.time) + ' · tick who\'s here</p></div>' +
-      '<input id="rfind" type="search" autocomplete="off" placeholder="Find a name">' +
+      '<input id="rfind" type="search" autocomplete="off" placeholder="' + (c.kids && state.role === 'admin' ? 'Find a name or a parent\'s email' : 'Find a name') + '">' +
       (usual.length ? '<p class="group">Usually in this class</p>' + usual.map(row).join('') : '') +
-      (rest.length ? '<p class="group">' + (usual.length ? 'Everyone else' : 'Students') + '</p>' + rest.map(row).join('') : '') +
-      (!usual.length && !rest.length ? '<p class="muted">No students yet.</p>' : '') +
-      '<p class="small" style="margin-top:12px"><button class="linkish" id="isnew" type="button">Someone new?</button></p>' +
-      '<div id="newone" hidden><p class="group">Someone new</p>' +
-        '<label for="nemail">Email</label><input id="nemail" type="email" autocomplete="off">' +
-        '<label for="nname">Name</label><input id="nname" autocomplete="off"></div>' +
+      (rest.length ? '<p class="group">' + (usual.length ? 'Everyone else' : c.kids ? 'Kids' : 'Students') + '</p>' + rest.map(row).join('') : '') +
+      (!usual.length && !rest.length ? '<p class="muted">' + (c.kids ? 'No kids yet. Add them below.' : 'No students yet.') + '</p>' : '') +
+      (c.kids
+        ? '<p class="small" style="margin-top:12px"><button class="linkish" id="isnew" type="button">Add a child</button></p>' +
+          '<div id="newone" hidden><p class="group">New child</p>' +
+            '<div id="knames">' + kidInput(1) + '</div>' +
+            '<p class="small" style="margin:4px 0 0"><button class="linkish" id="addkid" type="button">+ another child (a brother or sister)</button></p>' +
+            '<label for="kparent">Parent\'s email (optional)</label><input id="kparent" type="email" autocomplete="off">' +
+            '<p class="muted small" style="margin-top:4px">Brothers and sisters share it. You can add it later in the spreadsheet.</p></div>'
+        : '<p class="small" style="margin-top:12px"><button class="linkish" id="isnew" type="button">Someone new?</button></p>' +
+          '<div id="newone" hidden><p class="group">Someone new</p>' +
+            '<label for="nemail">Email</label><input id="nemail" type="email" autocomplete="off">' +
+            '<label for="nname">Name</label><input id="nname" autocomplete="off"></div>') +
       '<div class="stickybar"><button class="btn" id="rgo" type="button" disabled>Check in</button></div>');
     var go = app.querySelector('#rgo');
     var newone = app.querySelector('#newone');
     var nemail = app.querySelector('#nemail');
+    var kidNames = function () { return all('.kname').map(function (i) { return i.value.trim(); }).filter(Boolean); };
     var count = function () {
-      var n = all('.pick input:checked:not(:disabled)').length + (!newone.hidden && nemail.value.trim() ? 1 : 0);
+      var n = all('.pick input:checked:not(:disabled)').length +
+        (newone.hidden ? 0 : c.kids ? kidNames().length : nemail.value.trim() ? 1 : 0);
       go.disabled = !n;
       go.textContent = n ? 'Check in ' + n : 'Check in';
     };
     all('.pick input').forEach(function (i) { i.addEventListener('change', count); });
-    nemail.addEventListener('input', count);
+    newone.addEventListener('input', count);
     on('#isnew', 'click', function (e) {
       e.currentTarget.parentNode.hidden = true;
       newone.hidden = false;
-      nemail.focus();
+      newone.querySelector('input').focus();
+    });
+    on('#addkid', 'click', function () {
+      var box = app.querySelector('#knames');
+      if (box.children.length >= 10) return;
+      box.insertAdjacentHTML('beforeend', kidInput(box.children.length + 1));
+      box.lastChild.focus();
     });
     app.querySelector('#rfind').addEventListener('input', function (e) {
       var q = e.target.value.trim().toLowerCase();
@@ -323,7 +344,10 @@
       go.disabled = true;
       go.textContent = 'Checking in…';
       var extra = { classId: classId, studentIds: ids };
-      if (!newone.hidden && nemail.value.trim()) {
+      if (c.kids && !newone.hidden && kidNames().length) {
+        var parent = app.querySelector('#kparent').value.trim();
+        extra.newKids = kidNames().map(function (n) { return { name: n, guardian: parent }; });
+      } else if (!c.kids && !newone.hidden && nemail.value.trim()) {
         extra.email = nemail.value.trim();
         extra.name = app.querySelector('#nname').value.trim();
       }
@@ -359,11 +383,20 @@
     var list = app.querySelector('#slist');
     var fill = function () {
       var q = state.filter = input.value.trim().toLowerCase();
-      var hits = d.students.filter(function (s) { return !q || s.name.toLowerCase().indexOf(q) >= 0 || s.email.indexOf(q) >= 0; });
-      list.innerHTML = hits.length ? hits.map(function (s) {
+      var hits = d.students.filter(function (s) {
+        return !q || s.name.toLowerCase().indexOf(q) >= 0 || s.email.indexOf(q) >= 0 || (s.guardian || '').indexOf(q) >= 0;
+      });
+      var item = function (s) {
         return '<li><button type="button" data-id="' + esc(s.id) + '"><b>' + esc(s.name) + '</b>' +
-          '<span class="muted small">' + esc(studentLine(s)) + (s.last ? ' · last in ' + esc(s.last) : '') + '</span></button></li>';
-      }).join('') : '<li class="muted small" style="padding:10px 0">No student matches. Students appear here after their first check-in.</li>';
+          '<span class="muted small">' + (s.kind === 'kid' ? esc(s.guardian || 'no parent\'s email yet') : esc(studentLine(s))) +
+          (s.last ? ' · last in ' + esc(s.last) : '') + '</span></button></li>';
+      };
+      // Kids in their own group, after the adults.
+      var adults = hits.filter(function (s) { return s.kind !== 'kid'; });
+      var kids = hits.filter(function (s) { return s.kind === 'kid'; });
+      list.innerHTML = hits.length ? adults.map(item).join('') +
+        (kids.length ? '<li class="group" style="list-style:none">Kids</li>' + kids.map(item).join('') : '')
+        : '<li class="muted small" style="padding:10px 0">No student matches. Students appear here after their first check-in.</li>';
     };
     input.addEventListener('input', fill);
     list.addEventListener('click', function (e) {
@@ -377,6 +410,16 @@
     var d = state.students;
     var s = d.students.filter(function (x) { return x.id === id; })[0];
     if (!s) return viewStudents();
+    if (s.kind === 'kid') { // attendance only for now: no plans or passes for kids
+      render(noteHtml(msg, bad) +
+        '<p><button class="linkish" id="back" type="button">‹ All students</button></p>' +
+        '<div class="card slim"><h2>' + esc(s.name) + '</h2>' +
+          '<p class="muted small">' + (s.guardian ? 'Parent: ' + esc(s.guardian) : 'No parent\'s email yet (Students tab → Guardian).') + '</p>' +
+          '<p>' + (s.last ? 'Last in ' + esc(s.last) : 'Not checked in yet') + '</p>' +
+          '<p class="muted small">Kids\' classes are attendance only for now.</p></div>');
+      on('#back', 'click', function () { viewStudents(); });
+      return;
+    }
     var running = s.plans.filter(function (p) { return !p.future; });
     // Preselect the plan they're not on already (the first one for someone with none).
     var current = running.length ? running[running.length - 1].plan : '';

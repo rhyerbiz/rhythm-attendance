@@ -270,6 +270,7 @@ Most of this is on [the studio page](#the-studio-page-admins-and-teachers); the 
 |---|---|
 | See who's in class today | The **Today** tab: each class today, who checked in, and whether it was a plan, a class pass or a drop-in (and if they owe). It updates after every check-in, so it works in the Google Sheets phone app. |
 | Check in someone without their phone, or new at the door | On the owner page: **Take attendance** on the class (**Someone new?** for a first-timer). Or on a computer: **Check-in → Check someone in…**. Type their email (or name), then pick the class. Any class today works, even after it ended. For another day, add a **Log** row by hand. |
+| Take attendance in a kids' class | Kids' classes (Schedule → `Kids` = yes, or a Wix class with a word from `wixKids`, e.g. "Kids Hip Hop") are never offered from the sign. On the studio page, **Take attendance** on the class lists only kids; tick who's here. **Add a child** takes a first name (**+ another child** for brothers and sisters) and a parent's email, which is optional. Many at once: type rows into **Students** with `Name`, `Kind` = `kid` and `Guardian` = the parent's email (two parents: comma-separated). Kids are attendance only for now: nothing is charged or owed, and they have their own sections on the Dashboard and in Monday's email. |
 | Add or change a class | Edit **Schedule**. Set `Active` to `no` to pause one; `LastDate` ends it. (With Wix connected, change classes in Wix instead.) |
 | Sell a punch pass | Sold in person: a **Packages** row (e.g. `Classes` 10, with an `Expires` date if it has one). Sold on Wix: make it a Pricing Plan and add its name to `wixPacks` in **Config** (e.g. `Single Class = 1, 10 Class Pass = 10`); purchases then appear on their own. |
 | Put someone on a monthly plan | Add a row to **Plans**: pick the student, the `Plan` (`1 class/week` or `2 classes/week`) and the `Start` date. Their check-ins show as covered by the plan. When they stop, fill in `End`. Bill the plan in Venmo as you do now. |
@@ -344,8 +345,11 @@ Plans. Once connected, the class schedule comes from Wix and nobody has to type 
    - A class typed in **Schedule** with the same name as a Wix class is ignored, so Wix
      decides when it runs. Once Wix is on, delete those typed rows. Typed classes Wix doesn't
      have keep working.
-   - `wixSkip` in **Config** leaves classes out by words in their name (starts as `Kids`; e.g.
-     `Kids, Private`). Run **First-time setup** once to add it to an older Config tab.
+   - `wixSkip` in **Config** leaves classes out by words in their name (e.g. `Private`; blank
+     takes them all). `wixKids` (starts as `Kids`) marks kids' classes instead: they're kept,
+     free, and only on the studio page. A word in both counts as kids, so an older Config that
+     still says `wixSkip = Kids` needs no change. Run **First-time setup** once to add new
+     settings to an older Config tab.
    - Prices: a Wix class with a fixed price uses it; "custom" prices use `dropInPrice`.
    - If Wix can't be reached, check-in keeps the last copy. Google emails the owner only if it
      has failed for a whole day.
@@ -357,7 +361,9 @@ Plans. Once connected, the class schedule comes from Wix and nobody has to type 
      **ForClass** column shows which); one bought without booking a class is good for
      `wixPassDays` (14) days. Every other plan (e.g. Adult Monthly) covers all classes from its start to its end, like a
      **Plans** row.
-   - Unfinished checkouts, refunded purchases and plans matching `wixSkip` (Kids) are left out.
+   - Unfinished checkouts, refunded purchases and plans matching `wixSkip` are left out. Kids'
+     plans (a word from `wixKids`) are listed with `Kind` = `kids` but pay for nothing yet, and
+     never for the parent's own classes.
    - Each purchase is matched to a student by their Wix login email, so the key needs **Read
      Members**. Without it the purchases are listed but match no one. `CheckedInAs` shows who
      each one matched; a blank one means that email hasn't checked in yet (or used a different

@@ -684,19 +684,22 @@ const WIX_SESSIONS = [
 const WIX_SERVICES = { fdcc1b4d: { name: 'Couples Dance Class', price: 40 } };
 const wixCfg = (skip) => fn('configFrom_')(skip == null ? [] : [{ Key: 'wixSkip', Value: skip }]);
 
-test('Wix sessions become dated schedule rows; cancelled, appointments and kids are left out', () => {
+test('Wix sessions become dated schedule rows; cancelled and appointments are left out, kids are flagged', () => {
   const rows = fn('wixScheduleRows_')(WIX_SESSIONS, WIX_SERVICES, wixCfg());
-  same(rows.map((r) => [r.Class, r.Days, r.Start, r.Minutes, r.FirstDate, r.LastDate, r.Price]), [
-    ['Dance 101', 'Mon', '19:00', 60, '2026-11-09', '2026-11-09', ''],
-    ['Adult Hip Hop', 'Wed', '19:15', 75, '2026-11-11', '2026-11-11', ''],
-    ['Couples', 'Thu', '18:00', 60, '2026-11-12', '2026-11-12', 40],
+  same(rows.map((r) => [r.Class, r.Days, r.Start, r.Minutes, r.FirstDate, r.LastDate, r.Price, r.Kids]), [
+    ['Dance 101', 'Mon', '19:00', 60, '2026-11-09', '2026-11-09', '', ''],
+    ['Kids Hip Hop', 'Tue', '17:00', 60, '2026-11-10', '2026-11-10', 0, 'yes'], // attendance only: free
+    ['Adult Hip Hop', 'Wed', '19:15', 75, '2026-11-11', '2026-11-11', '', ''],
+    ['Couples', 'Thu', '18:00', 60, '2026-11-12', '2026-11-12', 40, ''],
   ]);
   assert.strictEqual(rows[0].ClassID, 'Wc0549875-1900');
 });
 
 test('wixSkip takes several words, and "none" keeps every class', () => {
   const names = (skip) => fn('wixScheduleRows_')(WIX_SESSIONS, WIX_SERVICES, wixCfg(skip)).map((r) => r.Class);
-  same(names('kids, couples'), ['Dance 101', 'Adult Hip Hop']);
+  same(names('private, couples'), ['Dance 101', 'Kids Hip Hop', 'Adult Hip Hop']);
+  // An older Config still says wixSkip = Kids: kids' classes come through anyway (wixKids wins).
+  same(names('Kids'), ['Dance 101', 'Kids Hip Hop', 'Adult Hip Hop', 'Couples']);
   same(names('none'), ['Dance 101', 'Kids Hip Hop', 'Adult Hip Hop', 'Couples']);
 });
 
@@ -744,12 +747,13 @@ const ORDERS = [
 const EMAILS = { m1: 'Jess@Example.com', m2: 'sam@example.com' };
 const purchaseRows = (book, emails, cfgRows) => fn('wixPurchaseRows_')(ORDERS, emails == null ? EMAILS : emails, fn('configFrom_')(cfgRows || []), book || {});
 
-test('Wix purchases: passes become credits, other plans count as plans; drafts, refunds and kids are left out', () => {
+test('Wix purchases: passes become credits, other plans count as plans; drafts and refunds are left out; kids plans are kept apart', () => {
   const book = makeBook({ students: [{ StudentID: 'S1', Name: 'Jess Lee', Email: 'jess@example.com' }] });
   const rows = purchaseRows(book);
   same(rows.map((r) => [r.OrderID, r.Student, r.Kind, r.Classes, r.Start, r.End, r.Status, r.Amount, r.CheckedInAs]), [
     ['o1', 'jess@example.com', 'package', 1, '2026-10-30', '2026-11-13', 'active', 25, 'Jess Lee'], // no booking: 14 days
     ['o3', 'sam@example.com', 'plan', '', '2026-10-15', '', 'active', 90, ''],
+    ['o4', '', 'kids', '', '2026-10-15', '', 'active', '', ''],
     ['o6', '', 'plan', '', '2026-08-01', '2026-09-01', 'ended', '', ''],
   ]);
 });
@@ -776,7 +780,7 @@ test('a Single Class bought on Wix pays for the class booked with it, that day o
 
 test('wixPacks names the class passes and how many classes each holds', () => {
   const rows = purchaseRows({}, {}, [{ Key: 'wixPacks', Value: 'Single Class = 1, Adult Monthly = 8' }]);
-  same(rows.map((r) => [r.OrderID, r.Kind, r.Classes]), [['o1', 'package', 1], ['o3', 'package', 8], ['o6', 'package', 8]]);
+  same(rows.map((r) => [r.OrderID, r.Kind, r.Classes]), [['o1', 'package', 1], ['o3', 'package', 8], ['o4', 'kids', ''], ['o6', 'package', 8]]);
 });
 
 test('a Single Class bought on Wix covers a check-in instead of asking for Venmo', () => {
@@ -1220,7 +1224,7 @@ test('studio page: a teacher link does check-ins only, and an admin makes and tu
   same(today.extras, []);
   const list = as(dee, { op: 'students' });
   assert.ok(list.students.length);
-  list.students.forEach((s) => same(Object.keys(s).sort(), ['id', 'name']));
+  list.students.forEach((s) => same(Object.keys(s).sort(), ['id', 'kind', 'name']));
   // She can take attendance and remove a check-in; the Log says it was her.
   const sam = book.students.find((s) => s.Email === 'sam@example.com').StudentID;
   assert.strictEqual(as(dee, { op: 'checkinMany', classId: 'K2', studentIds: [sam] }).ok, true);
@@ -1357,6 +1361,132 @@ test('the sign recognises staff: the owner is sent to sign in, a teacher\'s own 
   same([teaches('Caress Brown', 'c@x.com', 'Caress'), teaches('Caress', 'c@x.com', 'Caress Brown, Dee'),
     teaches('Dee', 'd@x.com', 'Deborah'), teaches('Dee', 'd@x.com', 'D@X.com'), teaches('Dee', 'd@x.com', '')],
   [true, true, false, true, false]);
+});
+
+// ------------------------------------------------------------------- kids
+// Monday: Salsa 1 at 7pm, and a kids' class at the same time (with a price, to prove kids still owe nothing).
+// Maya and Leo are siblings; their parent Pat also dances, under the same email.
+function kidsBook(extra) {
+  const book = makeBook(extra);
+  book.schedule.push({ ClassID: 'K6', Class: 'Kids Hip Hop', Days: 'Mon, Tue', Start: '7:00 PM', Minutes: 60, Price: 15, Kids: 'yes' });
+  book.students.push(
+    { StudentID: 'SK1', Name: 'Maya Rivera', Email: '', Kind: 'kid', Guardian: 'pat@example.com' },
+    { StudentID: 'SK2', Name: 'Leo Rivera', Email: '', Kind: 'kid', Guardian: 'pat@example.com' },
+    { StudentID: 'SP', Name: 'Pat Rivera', Email: 'pat@example.com' });
+  return book;
+}
+
+test('kids: the sign never offers or accepts a kids\' class', () => {
+  const book = kidsBook();
+  const res = checkin(book, at(MON, '18:50'));
+  same([res.status, res.checkins.map((c) => c.id), res.more.map((c) => c.id)], ['ok', ['K1'], ['K2']]);
+  assert.strictEqual(checkin(book, at(MON, '18:52'), { classIds: ['K6'] }).status, 'closed');
+  const early = checkin(kidsBook(), at(MON, '12:00'));
+  same([early.status, early.next.id, early.later.map((c) => c.id)], ['noClass', 'K1', ['K1', 'K2']]);
+  // Tuesday has only the kids' class: nothing to check in to, and it isn't the "next class" either.
+  const tue = checkin(kidsBook(), at('2026-11-03', '18:55'));
+  assert.strictEqual(tue.status, 'noClass');
+  assert.notStrictEqual((tue.next || {}).id, 'K6');
+  same(tue.later, []);
+});
+
+test('kids: the studio page lists the kids\' class and checks kids in by id, free, retry-safe', () => {
+  const book = kidsBook();
+  const today = owner(book, { op: 'today' });
+  same(today.classes.map((c) => [c.id, c.kids]), [['K1', false], ['K6', true], ['K2', false]]);
+  const res = owner(book, { op: 'checkinMany', classId: 'K6', studentIds: ['SK1', 'SK2'] });
+  assert.strictEqual(res.ok, true);
+  const rows = book.log.filter((l) => l.ClassID === 'K6');
+  same(rows.map((l) => [l.StudentID, l.Price, l.Source, l.By]), [['SK1', 0, 'owner', 'Owner'], ['SK2', 0, 'owner', 'Owner']]);
+  const again = owner(book, { op: 'checkinMany', classId: 'K6', studentIds: ['SK1'] });
+  assert.match(again.done, /Already in: Maya/);
+  assert.strictEqual(book.log.filter((l) => l.ClassID === 'K6').length, 2);
+  // Even with a price typed into the Log row, a child never owes.
+  rows[0].Price = 15;
+  assert.strictEqual(fn('ledgerFor_')(book, fn('configFrom_')(book.config), 'SK1', MON).owed, 0);
+  // The single "check someone in" by id works for a kid too.
+  const one = owner(book, { op: 'checkin', studentId: 'SK1', classIds: ['K1'] });
+  assert.match(one.done, /^Maya Rivera: Salsa 1/);
+});
+
+test('kids: Add a child adds siblings with one parent\'s email, and a retry adds nobody twice', () => {
+  const book = kidsBook();
+  const kids = [{ name: 'Ava  Chen', guardian: 'Kim@Example.com' }, { name: 'Ben Chen', guardian: 'kim@example.com' }];
+  const res = owner(book, { op: 'checkinMany', classId: 'K6', newKids: kids });
+  assert.strictEqual(res.ok, true);
+  const added = book.students.filter((s) => s.Guardian === 'kim@example.com');
+  same(added.map((s) => [s.Name, s.Email, s.Kind]), [['Ava Chen', '', 'kid'], ['Ben Chen', '', 'kid']]);
+  owner(book, { op: 'checkinMany', classId: 'K6', newKids: kids });
+  assert.strictEqual(book.students.filter((s) => s.Guardian === 'kim@example.com').length, 2);
+  assert.strictEqual(book.log.filter((l) => l.ClassID === 'K6').length, 2);
+  // No parent's email is fine (a first visit isn't held up); a mistyped one stops everything.
+  assert.strictEqual(owner(book, { op: 'checkinMany', classId: 'K6', newKids: [{ name: 'Cleo', guardian: '' }] }).ok, true);
+  const n = book.students.length;
+  const bad = owner(book, { op: 'checkinMany', classId: 'K6', newKids: [{ name: 'Dot', guardian: 'kim@' }, { name: 'Eli', guardian: '' }] });
+  same([bad.ok, book.students.length], [false, n]);
+  assert.strictEqual(owner(book, { op: 'checkinMany', classId: 'K6', newKids: [{ name: '=1+1', guardian: '' }] }).ok, false);
+  // Children only go into a kids' class.
+  assert.strictEqual(owner(book, { op: 'checkinMany', classId: 'K1', newKids: [{ name: 'Fay', guardian: '' }] }).ok, false);
+});
+
+test('kids: a parent who dances is found by email, never as their child', () => {
+  const book = kidsBook();
+  book.students[book.students.length - 3].Email = 'pat@example.com'; // typed into Maya's Email by mistake
+  const res = checkin(book, at(MON, '18:50'), { email: 'pat@example.com' });
+  same([res.status, res.student.id], ['ok', 'SP']);
+  assert.strictEqual(fn('resolveStudentId_')(book, 'pat@example.com'), 'SP');
+});
+
+test('kids: a kids\' plan bought on Wix doesn\'t cover the parent\'s own classes', () => {
+  const book = kidsBook();
+  const cfg = fn('configFrom_')([]);
+  book.wixPurchases = fn('wixPurchaseRows_')([{ id: 'o7', planName: 'Kids Monthly (one time pay)', status: 'ACTIVE', payment: 'PAID', start: '2026-10-15', end: '', memberId: 'm9' }],
+    { m9: 'pat@example.com' }, cfg, book);
+  same(book.wixPurchases.map((r) => [r.Kind, r.Student]), [['kids', 'pat@example.com']]);
+  assert.strictEqual(checkin(book, at(MON, '18:50'), { email: 'pat@example.com' }).account.owed, 20);
+});
+
+test('kids: reports keep kids apart and never list them as owing', () => {
+  const book = kidsBook();
+  owner(book, { op: 'checkinMany', classId: 'K6', studentIds: ['SK1', 'SK2'] });
+  checkin(book, at(MON, '18:50'));
+  const w = fn('weeklySummary_')(book, at('2026-11-04', '09:00'));
+  same([w.visits, w.sessions.map((x) => x.name), w.kidVisits, w.kidSessions.map((x) => x.name)], [1, ['Salsa 1'], 2, ['Kids Hip Hop']]);
+  assert.ok(w.owes.every((o) => !/Rivera/.test(o.name) || o.name === 'Pat Rivera'));
+  // Maya, seen three times then not for a month: listed for a parent follow-up, with the email.
+  for (const d of ['2026-10-05', '2026-10-12', '2026-10-19']) {
+    book.log.push({ CheckinID: 'old' + d, ClassDate: d, StudentID: 'SK1', Student: 'Maya Rivera', ClassID: 'K6', Class: 'Kids Hip Hop', Price: 0, Status: 'ok' });
+  }
+  book.log = book.log.filter((l) => !(l.StudentID === 'SK1' && l.ClassDate === MON));
+  const later = fn('weeklySummary_')(book, at('2026-11-25', '09:00'));
+  same(later.lapsedKids, [{ name: 'Maya Rivera', last: 'Mon Oct 19', guardian: 'pat@example.com' }]);
+  assert.ok(!later.lapsed.some((x) => x.name === 'Maya Rivera'));
+  const dash = fn('dashboardRows_')(book, at('2026-11-25', '09:00'));
+  const kidsAt = dash.findIndex((r) => /^Kids/.test(r[0] || ''));
+  assert.ok(kidsAt > 0);
+  assert.ok(!dash.slice(0, kidsAt).some((r) => r[0] === 'Maya Rivera'));
+});
+
+test('kids: a teacher can add a child but never sees a parent\'s email; no plans or passes for kids', () => {
+  const book = kidsBook();
+  const io = () => { const x = ownerIo(); x.teacherKeys = () => ({ Dee: 'deekeydeekeydeekeydeekey' }); return x; };
+  const asDee = (req) => fn('handleRequest_')(book, Object.assign({ action: 'owner', key: 'deekeydeekeydeekeydeekey' }, req), at(MON, '19:10'), io());
+  const list = asDee({ op: 'students' });
+  assert.strictEqual(JSON.stringify(list).indexOf('pat@example.com'), -1);
+  same(list.students.filter((s) => s.kind === 'kid').map((s) => s.name), ['Leo Rivera', 'Maya Rivera']);
+  const res = asDee({ op: 'checkinMany', classId: 'K6', newKids: [{ name: 'Gus', guardian: 'gus.mom@example.com' }] });
+  same([res.ok, res.role], [true, 'teacher']);
+  assert.strictEqual(book.log.find((l) => l.Student === 'Gus').By, 'Dee');
+  // The admin sees the parent's email; plans and passes are refused for kids.
+  assert.strictEqual(owner(book, { op: 'students' }).students.find((s) => s.id === 'SK1').guardian, 'pat@example.com');
+  assert.strictEqual(owner(book, { op: 'startPlan', studentId: 'SK1', plan: 'Monthly, 1 class a week' }).ok, false);
+  assert.strictEqual(owner(book, { op: 'addPass', studentId: 'SK1', classes: 10 }).ok, false);
+});
+
+test('kids: Wix kids\' classes are kids\' classes even in a tab synced before the Kids column', () => {
+  const cfg = fn('configFrom_')([]);
+  const classes = fn('classesFrom_')({ wixSchedule: [{ ClassID: 'Wx-1700', Class: 'Kids Hip Hop', Days: 'Tue', Start: '17:00', Minutes: 60, Active: 'yes', FirstDate: '2026-11-03', LastDate: '2026-11-03' }] }, cfg);
+  assert.strictEqual(classes[0].kids, true);
 });
 
 // The page's own scripts aren't run here, but a syntax error in one blanks the live page.

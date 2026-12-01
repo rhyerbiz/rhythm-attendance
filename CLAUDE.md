@@ -37,7 +37,8 @@ not the owner.
   `wixSyncNow`) rewrites a "Wix schedule" tab with the next 14 days of sessions, one row per
   session (FirstDate = LastDate), via the pure `wixScheduleRows_` in Logic.gs. `classesFrom_`
   merges it with Schedule; a typed class with the same name as a Wix class is dropped. Config
-  `wixSkip` (default `Kids`) leaves classes out. On a failed sync the tab is kept; it only throws
+  `wixSkip` (default blank) leaves classes out; `wixKids` (default `Kids`) marks kids' classes
+  and plans instead (rule 11j), and a word in both counts as kids. On a failed sync the tab is kept; it only throws
   after a day without a good sync. **Purchase sync (built):** the same hourly run rewrites a
   "Wix purchases" tab from Pricing Plans orders via the pure `wixPurchaseRows_`; `allPackages_` /
   `allPlans_` merge it into the ledger. Plans named in Config `wixPacks` (default
@@ -70,7 +71,7 @@ scripts/push.js          clasp push (+ redeploy) to the dev or prod Apps Script 
 deploy/dev.json, prod.json   clasp user, script ID and web app deployment ID per copy
 docs/SETUP.md            deployment and owner how-to
 docs/TESTING.md          what a fellow student tries on the dev copy, and how to report problems
-docs/KIDS_AND_TOTEM.md   design note (not built): kids ticked in on the studio page, then fobs on the totem
+docs/KIDS_AND_TOTEM.md   kids: Stage 1 (ticked in on the studio page) built; Stage 2 (fobs on the totem) design only
 ```
 
 ## Architecture rules
@@ -201,6 +202,18 @@ docs/KIDS_AND_TOTEM.md   design note (not built): kids ticked in on the studio p
     is kept in the phone's localStorage, and is never in the Sheet or the repo. **No money on purpose:**
     payments and prices wait until the owner has said what she wants. A Google sign-in is planned
     to replace the link when prod is set up.
+11j. **Kids (Stage 1 of docs/KIDS_AND_TOTEM.md):** a kids' class is Schedule → `Kids` = yes, or a
+    Wix class whose name has a `wixKids` word (`kidsName_`). `todaysClasses_`/`nextClass_` drop
+    them, so the sign never offers or accepts one; the studio page (`allClassesToday_`) shows them
+    with `kids: true`. A child is a Students row with `Kind` = kid, no Email, `Guardian` = parent
+    email(s); `findStudentByEmail_` and `resolveStudentId_` never return a kid, so a parent who
+    dances stays one person. Staff check kids in by id (`checkin_` `opts.studentId`, set only by
+    `ownerCheckin_`, never from a request); `checkinMany` takes `newKids: [{name, guardian}]`
+    (`addKid_`, retry-safe by name + guardian; teachers may use it, but `teacherView_` strips
+    `guardian`). The roster lists only kids for a kids' class and only adults otherwise.
+    **Attendance only:** a kid's Log Price is 0 and `ledgerFor_` makes a kid's every check-in
+    free; no plans or passes for kids; Wix kids' plans get `Kind = kids` and cover nothing.
+    Reports keep kids apart (`kidSessions`, `lapsedKids` with guardian email, Dashboard "Kids").
 12. **The Sheet's `studioName` wins.** The page remembers the last name the API sent;
     `config.js` only covers a phone's first visit.
 13. **Backups:** `backupNow` (nightly trigger) copies the SCHEMA tabs — values only, no script —
