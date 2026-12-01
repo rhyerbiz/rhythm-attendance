@@ -40,6 +40,7 @@ const DEFAULT_CONFIG = {
   lapsedAfterDays: 21,
   wixSkip: 'Kids',
   wixPacks: 'Single Class = 1',
+  wixPassDays: 14,
   chatLink: '',
   pageUrl: '',
   testScenarios: 'no',
@@ -57,6 +58,7 @@ const CONFIG_NOTES = {
   testScenarios: 'Your dev copy only: yes lets the test links from "Make test links for testers" pretend classes are on. Leave it no in the studio\'s copy.',
   pageUrl: 'The check-in page\'s address (e.g. https://checkin.yourstudio.com/). Used to show the full address for a new sign\'s NFC tag and QR code.',
   wixPacks: 'Wix pricing plans that are class passes, with how many classes each, e.g. "Single Class = 1, 10 Class Pass = 10". A purchase becomes credits, like a Packages row. Any other Wix plan counts like a Plans row (covers every class while it runs).',
+  wixPassDays: 'A one-class pass bought on Wix pays for the class it was booked with (that day only). One bought without a booking is good for this many days.',
   wixSkip: 'Wix classes to leave out of check-in: words in the class name, separated by commas (e.g. Kids, Private). "none" = take them all.',
 };
 
@@ -229,7 +231,7 @@ function wixScheduleRows_(sessions, services, cfg) {
 }
 
 /** Header of the "Wix purchases" tab the Wix sync writes. */
-const WIX_PURCHASE_HEADERS = ['OrderID', 'Student', 'Plan', 'Kind', 'Classes', 'Start', 'End', 'Status', 'Amount', 'CheckedInAs', 'WixMember'];
+const WIX_PURCHASE_HEADERS = ['OrderID', 'Student', 'Plan', 'Kind', 'Classes', 'Start', 'End', 'Status', 'Amount', 'ForClass', 'CheckedInAs', 'WixMember'];
 
 /** 'Single Class = 1, 10 Class Pass = 10' → [{name: 'single class', classes: 1}, …] */
 function wixPacks_(cfg) {
@@ -247,15 +249,20 @@ function wixSkipWords_(cfg) {
 /**
  * Wix Pricing Plans orders → rows for the "Wix purchases" tab. Check-in reads
  * them like the owner's Packages and Plans rows (see allPackages_ / allPlans_).
- *   orders: [{ id, planName, status, payment, start: 'yyyy-MM-dd', end, memberId, amount }]
+ *   orders: [{ id, planName, status, payment, start: 'yyyy-MM-dd', end, memberId, amount, created: ms }]
  *           (dates already in the studio's time zone; end '' = runs until cancelled)
  *   emails: { <memberId>: login email }  (missing = not looked up; the row matches nobody)
+ *   bookings: [{ email, created: ms, day: 'yyyy-MM-dd', title }]  (Wix Bookings; optional)
  * A plan named in wixPacks is a class pass: that many credits, valid Start → End.
+ * A one-class pass (an online drop-in) is bought while booking a class, so it pays for that class
+ * only: End = the booked session's day (the buyer's booking made within two days of buying it).
+ * Without such a booking it's good for cfg.wixPassDays. Otherwise Wix lists every old drop-in as
+ * an unused credit forever.
  * Any other plan covers every class from Start to End, like a monthly plan.
  * Unfinished checkouts, refunded or failed payments, and plans matching
  * wixSkip (e.g. Kids) are left out.
  */
-function wixPurchaseRows_(orders, emails, cfg, book) {
+function wixPurchaseRows_(orders, emails, cfg, book, bookings) {
   const packs = wixPacks_(cfg);
   const skip = wixSkipWords_(cfg);
   const rows = [];
@@ -269,15 +276,32 @@ function wixPurchaseRows_(orders, emails, cfg, book) {
     const pack = packs.filter(function (p) { return lower.indexOf(p.name) >= 0; })[0];
     const email = cleanEmail_((emails || {})[str_(o.memberId)]);
     const student = email ? findStudentByEmail_(book || {}, email) : null;
+    let end = dayStr_(o.end), forClass = '';
+    if (pack && pack.classes === 1) {
+      const booked = wixBookedWith_(o, email, bookings);
+      end = booked ? booked.day : addDays_(dayStr_(o.start), Math.max(0, cfg.wixPassDays));
+      forClass = booked ? str_(booked.title) + ', ' + fmtDay_(booked.day) : 'none booked';
+    }
     rows.push({
       OrderID: str_(o.id), Student: email, Plan: plan,
       Kind: pack ? 'package' : 'plan', Classes: pack ? pack.classes : '',
-      Start: dayStr_(o.start), End: dayStr_(o.end), Status: status.toLowerCase(),
+      Start: dayStr_(o.start), End: end, Status: status.toLowerCase(),
       Amount: str_(o.amount) === '' ? '' : num_(o.amount, ''),
+      ForClass: forClass,
       CheckedInAs: student ? str_(student.Name) : '', WixMember: str_(o.memberId),
     });
   });
   return rows.sort(function (a, b) { return a.Start < b.Start ? 1 : a.Start > b.Start ? -1 : 0; });
+}
+
+/** The buyer's booking made closest to buying this order, within two days (null if none). */
+function wixBookedWith_(o, email, bookings) {
+  const bought = Number(o.created);
+  if (!email || !bought) return null;
+  const twoDays = 2 * 24 * 60 * 60 * 1000;
+  return (bookings || []).filter(function (b) {
+    return cleanEmail_(b.email) === email && dayStr_(b.day) && Math.abs(Number(b.created) - bought) <= twoDays;
+  }).sort(function (a, b) { return Math.abs(a.created - bought) - Math.abs(b.created - bought); })[0] || null;
 }
 
 /** The owner's Packages rows plus class passes bought on Wix. */

@@ -268,7 +268,7 @@ function wixSyncPurchases_(ss, tz) {
     return {
       id: o.id, planName: o.planName, status: o.status, payment: o.lastPaymentStatus,
       start: day(o.startDate), end: day(o.endDate), memberId: (o.buyer || {}).memberId,
-      amount: price != null ? price : o.planPrice,
+      amount: price != null ? price : o.planPrice, created: new Date(o.createdDate || o.startDate).getTime(),
     };
   });
   const book = readBook_();
@@ -285,9 +285,28 @@ function wixSyncPurchases_(ss, tz) {
     note = 'Buyers can\'t be matched to students yet: the Wix key needs the "Read Members" permission.';
     Object.keys(emails).forEach(function (k) { delete emails[k]; });
   }
-  const rows = wixPurchaseRows_(orders, emails, cfg, book);
+  // One-class passes pay for the class booked with them (wixPurchaseRows_): the buyers' bookings
+  // since the oldest such purchase. If bookings can't be read, they're good for wixPassDays instead.
+  let bookings = [];
+  const singles = orders.filter(function (o) { return o.created && wixPacks_(cfg).some(function (p) {
+    return p.classes === 1 && String(o.planName || '').toLowerCase().indexOf(p.name) >= 0; }); });
+  if (singles.length) {
+    const from = Math.min.apply(null, singles.map(function (o) { return o.created; })) - 2 * 24 * 60 * 60 * 1000;
+    try {
+      bookings = wixBookings_(new Date(from).toISOString()).map(function (b) {
+        const slot = (b.bookedEntity || {}).slot || {};
+        return { email: (b.contactDetails || {}).email, created: new Date(b.createdDate).getTime(),
+          day: String(slot.startDate || b.startDate || '').slice(0, 10), title: (b.bookedEntity || {}).title };
+      });
+    } catch (e) {
+      if (e.status !== 403 && e.status !== 401 && e.status !== 404) throw e;
+      note += " Bookings can't be read, so a Single Class bought online is good for wixPassDays days (the key needs Bookings read access).";
+    }
+  }
+  const rows = wixPurchaseRows_(orders, emails, cfg, book, bookings);
   wixWriteTab_(ss, WIX_PURCHASES_TAB, WIX_PURCHASE_HEADERS, rows,
-    'Class passes are the plans named in wixPacks in Config; other plans count like a monthly plan. ' + note);
+    'Class passes are the plans named in wixPacks in Config; other plans count like a monthly plan. ' +
+    'A one-class pass pays for the class booked with it (ForClass), that day only. ' + note);
   return { count: rows.length, note: note };
 }
 

@@ -748,10 +748,30 @@ test('Wix purchases: passes become credits, other plans count as plans; drafts, 
   const book = makeBook({ students: [{ StudentID: 'S1', Name: 'Jess Lee', Email: 'jess@example.com' }] });
   const rows = purchaseRows(book);
   same(rows.map((r) => [r.OrderID, r.Student, r.Kind, r.Classes, r.Start, r.End, r.Status, r.Amount, r.CheckedInAs]), [
-    ['o1', 'jess@example.com', 'package', 1, '2026-10-30', '2026-11-29', 'active', 25, 'Jess Lee'],
+    ['o1', 'jess@example.com', 'package', 1, '2026-10-30', '2026-11-13', 'active', 25, 'Jess Lee'], // no booking: 14 days
     ['o3', 'sam@example.com', 'plan', '', '2026-10-15', '', 'active', 90, ''],
     ['o6', '', 'plan', '', '2026-08-01', '2026-09-01', 'ended', '', ''],
   ]);
+});
+
+test('a Single Class bought on Wix pays for the class booked with it, that day only', () => {
+  const ms = (iso) => Date.parse(iso);
+  const order = { id: 'o9', planName: 'Single Class', status: 'ACTIVE', payment: 'PAID', start: '2026-03-18', end: '', memberId: 'm1', amount: 17, created: ms('2026-03-18T12:00:00Z') };
+  const bookings = [
+    { email: 'jess@example.com', created: ms('2026-03-18T12:01:00Z'), day: '2026-03-18', title: 'Adult Hip Hop' },
+    { email: 'jess@example.com', created: ms('2026-03-25T12:00:00Z'), day: '2026-03-25', title: 'Adult Hip Hop' }, // a later booking
+    { email: 'other@example.com', created: ms('2026-03-18T12:00:00Z'), day: '2026-03-19', title: 'Tango' },
+  ];
+  const cfg = fn('configFrom_')([]);
+  const [row] = fn('wixPurchaseRows_')([order], EMAILS, cfg, {}, bookings);
+  same([row.End, row.ForClass], ['2026-03-18', 'Adult Hip Hop, Wed Mar 18']);
+  // Months later it's no credit at all: a November check-in is a drop-in, not "covered".
+  const book = makeBook({ students: [{ StudentID: 'S1', Name: 'Jess Lee', Email: 'jess@example.com' }] });
+  book.wixPurchases = [row];
+  assert.strictEqual(checkin(book, at(MON, '18:45')).account.owed, 20);
+  // No booking within two days of buying it: good for wixPassDays from the purchase.
+  const late = fn('wixPurchaseRows_')([order], EMAILS, fn('configFrom_')([{ Key: 'wixPassDays', Value: 7 }]), {}, bookings.slice(1));
+  same([late[0].End, late[0].ForClass], ['2026-03-25', 'none booked']);
 });
 
 test('wixPacks names the class passes and how many classes each holds', () => {

@@ -41,7 +41,11 @@ not the owner.
   after a day without a good sync. **Purchase sync (built):** the same hourly run rewrites a
   "Wix purchases" tab from Pricing Plans orders via the pure `wixPurchaseRows_`; `allPackages_` /
   `allPlans_` merge it into the ledger. Plans named in Config `wixPacks` (default
-  `Single Class = 1`) are class passes; any other plan covers classes like a Plans row. Buyers
+  `Single Class = 1`) are class passes; any other plan covers classes like a Plans row. A
+  one-class pass pays only for the class booked with it (`wixBookedWith_`: the buyer's Wix
+  booking made within two days of the purchase, read via `wixBookings_`; End = that session's
+  day, shown in ForClass), else it's good for Config `wixPassDays` (14). Wix lists every old
+  drop-in as "active" forever, so without this they'd be unused credits. Buyers
   are matched by Wix login email (`member` read, needs the key's "Read Members"; cached 6 h).
   Without that permission the rows are written unmatched. In practice almost everyone pays by
   Venmo; Wix "Single Class" purchases (online drop-ins) are what matters, so they aren't charged twice.

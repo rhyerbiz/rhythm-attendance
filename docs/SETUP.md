@@ -353,7 +353,9 @@ Plans. Once connected, the class schedule comes from Wix and nobody has to type 
    check-in reads like **Packages** and **Plans**:
    - Plans named in `wixPacks` in **Config** are class passes: `Single Class = 1` means each
      purchase is one prepaid class, so that student isn't asked to pay by Venmo at check-in.
-     Every other plan (e.g. Adult Monthly) covers all classes from its start to its end, like a
+     A one-class pass pays for the class it was booked with on Wix, that day only (the
+     **ForClass** column shows which); one bought without booking a class is good for
+     `wixPassDays` (14) days. Every other plan (e.g. Adult Monthly) covers all classes from its start to its end, like a
      **Plans** row.
    - Unfinished checkouts, refunded purchases and plans matching `wixSkip` (Kids) are left out.
    - Each purchase is matched to a student by their Wix login email, so the key needs **Read
