@@ -377,13 +377,48 @@ function findStudentByEmail_(book, email) {
  * Email wins; a name only counts when exactly one student has it.
  */
 function resolveStudentId_(book, ref) {
-  const r = str_(ref).toLowerCase();
-  if (!r) return '';
-  const students = (book.students || []).filter(function (s) { return !isKid_(s); }); // kids have no packages yet
-  const byEmail = students.filter(function (s) { return cleanEmail_(s.Email) === r; });
-  if (byEmail.length) return str_(byEmail[0].StudentID);
-  const byName = students.filter(function (s) { return str_(s.Name).toLowerCase() === r; });
-  return byName.length === 1 ? str_(byName[0].StudentID) : '';
+  return studentResolver_(book)(ref);
+}
+
+/**
+ * resolveStudentId_ for many rows: reads Students once, so resolving every payment is linear in
+ * the rows rather than rows × students. Build it again after adding a student.
+ */
+function studentResolver_(book) {
+  const byEmail = {}, byName = {};
+  (book.students || []).forEach(function (s) {
+    if (isKid_(s)) return; // kids have no packages yet
+    const sid = str_(s.StudentID), e = cleanEmail_(s.Email), n = str_(s.Name).toLowerCase();
+    if (e && !(e in byEmail)) byEmail[e] = sid;
+    if (n) byName[n] = n in byName ? null : sid; // null: more than one student has this name
+  });
+  return function (ref) {
+    const r = str_(ref).toLowerCase();
+    if (!r) return '';
+    if (r in byEmail) return byEmail[r];
+    return byName[r] || '';
+  };
+}
+
+/**
+ * Everything ledgerFor_ needs, sorted by student in one pass over each tab. A page listing every
+ * student builds this once; without it each ledger rescans the whole Log and every payment.
+ * Build it after any write the answer has to reflect.
+ */
+function ledgerIndex_(book, cfg) {
+  const ix = { prices: {}, starts: {}, packages: {}, plans: {}, payments: {}, checkins: {}, students: {} };
+  classesFrom_(book, cfg).forEach(function (c) { ix.prices[c.id] = c.price; ix.starts[c.id] = c.start; });
+  const who = studentResolver_(book);
+  const add = function (map, sid, x) { if (sid) (map[sid] = map[sid] || []).push(x); };
+  allPackages_(book).forEach(function (p) { add(ix.packages, who(p.Student), p); });
+  allPlans_(book).forEach(function (p) { add(ix.plans, who(p.Student), p); });
+  (book.payments || []).forEach(function (p) { add(ix.payments, who(p.Student), p); });
+  liveLog_(book).forEach(function (l) { add(ix.checkins, str_(l.StudentID), l); });
+  (book.students || []).forEach(function (s) {
+    const id = str_(s.StudentID);
+    if (!(id in ix.students)) ix.students[id] = s;
+  });
+  return ix;
 }
 
 /** Check-ins that count: not voided, and not an unscheduled one still waiting for the owner. */
@@ -451,10 +486,10 @@ function classView_(c, day) {
  * written into the Log row when they checked in (a later price change does
  * not rewrite history). Payments for drop-ins come off the total.
  */
-function ledgerFor_(book, cfg, studentId, today) {
-  const prices = {};
-  const starts = {};
-  classesFrom_(book, cfg).forEach(function (c) { prices[c.id] = c.price; starts[c.id] = c.start; });
+function ledgerFor_(book, cfg, studentId, today, ix) {
+  ix = ix || ledgerIndex_(book, cfg);
+  const prices = ix.prices;
+  const starts = ix.starts;
   // A class's start time, for telling two sessions of one class apart. Wix ClassIDs end in HHMM,
   // so the time is known even once the session has dropped off the synced schedule.
   const startOf = function (id) {
@@ -463,8 +498,8 @@ function ledgerFor_(book, cfg, studentId, today) {
     return m && id.charAt(0) === 'W' ? (+m[1]) * 60 + (+m[2]) : null;
   };
 
-  const packages = allPackages_(book).filter(function (p) {
-    return resolveStudentId_(book, p.Student) === studentId && num_(p.Classes, 0) > 0;
+  const packages = (ix.packages[studentId] || []).filter(function (p) {
+    return num_(p.Classes, 0) > 0;
   }).map(function (p) {
     return {
       id: str_(p.PackageID), left: num_(p.Classes, 0),
@@ -472,23 +507,21 @@ function ledgerFor_(book, cfg, studentId, today) {
     };
   });
 
-  const plans = allPlans_(book).filter(function (p) {
-    return resolveStudentId_(book, p.Student) === studentId;
-  }).map(function (p) {
+  const plans = (ix.plans[studentId] || []).map(function (p) {
     return { label: str_(p.Plan) || 'Monthly plan', start: dayStr_(p.Start), end: dayStr_(p.End) };
   });
   const planOn = function (day) {
     return plans.filter(function (p) { return (!p.start || p.start <= day) && (!p.end || p.end >= day); })[0] || null;
   };
 
-  const checkins = liveLog_(book).filter(function (l) { return str_(l.StudentID) === studentId; })
+  const checkins = (ix.checkins[studentId] || []).slice()
     .sort(function (a, b) {
       return dayStr_(a.ClassDate) < dayStr_(b.ClassDate) ? -1 : dayStr_(a.ClassDate) > dayStr_(b.ClassDate) ? 1 :
         str_(a.When) < str_(b.When) ? -1 : str_(a.When) > str_(b.When) ? 1 : 0;
     });
 
   // Kids: attendance only until the owner decides how they're billed, so a child never owes.
-  const kid = isKid_(studentById_(book, studentId));
+  const kid = isKid_(ix.students[studentId] || null);
   let charges = 0;
   const items = checkins.map(function (l) {
     const day = dayStr_(l.ClassDate);
@@ -526,8 +559,7 @@ function ledgerFor_(book, cfg, studentId, today) {
   const left = {};
   items.forEach(function (i) { if (i.covered === 'dropin') left[i.id] = i.price; });
   let paid = 0, pending = 0, pool = 0;
-  (book.payments || []).forEach(function (p) {
-    if (resolveStudentId_(book, p.Student) !== studentId) return;
+  (ix.payments[studentId] || []).forEach(function (p) {
     const status = str_(p.Status).toLowerCase();
     if (status === 'rejected' || status === 'void' || str_(p.For).toLowerCase() === 'package') return;
     let amt = num_(p.Amount, 0);
@@ -717,8 +749,9 @@ function resetTester_(book, student, now, io) {
     io.update('Log', l, { Status: 'void' });
     cleared++;
   });
+  const who = studentResolver_(book);
   (book.payments || []).forEach(function (p) {
-    if (resolveStudentId_(book, p.Student) !== sid || str_(p.Status).toLowerCase() !== 'declared' || dayStr_(p.Date) !== now.date) return;
+    if (who(p.Student) !== sid || str_(p.Status).toLowerCase() !== 'declared' || dayStr_(p.Date) !== now.date) return;
     p.Status = 'void';
     io.update('Payments', p, { Status: 'void' });
   });
@@ -1168,9 +1201,11 @@ function removeStaff_(book, req, now, io, who) {
 
 /** Today's classes with who's in and how each is covered, plus everything waiting to be sorted out. */
 function ownerToday_(book, cfg, now) {
-  const log = liveLog_(book).filter(function (l) { return dayStr_(l.ClassDate) === now.date; });
+  const live = liveLog_(book);
+  const log = live.filter(function (l) { return dayStr_(l.ClassDate) === now.date; });
+  const ix = ledgerIndex_(book, cfg);
   const ledgers = {};
-  const ledger = function (sid) { return ledgers[sid] || (ledgers[sid] = ledgerFor_(book, cfg, sid, now.date)); };
+  const ledger = function (sid) { return ledgers[sid] || (ledgers[sid] = ledgerFor_(book, cfg, sid, now.date, ix)); };
   const person = function (l) {
     const led = ledger(str_(l.StudentID));
     const item = led.items.filter(function (i) { return i.id === str_(l.CheckinID); })[0];
@@ -1183,11 +1218,11 @@ function ownerToday_(book, cfg, now) {
   // Who usually comes to each class (by name: a Wix class has a new ClassID every session), over
   // the last six weeks, most often first. The attendance checklist lists them first.
   const since = addDays_(now.date, -42);
+  const recent = live.filter(function (l) { const d = dayStr_(l.ClassDate); return d >= since && d < now.date; });
   const usualFor = function (name) {
     const n = {};
-    liveLog_(book).forEach(function (l) {
-      const d = dayStr_(l.ClassDate);
-      if (d >= since && d < now.date && str_(l.Class) === name) n[str_(l.StudentID)] = (n[str_(l.StudentID)] || 0) + 1;
+    recent.forEach(function (l) {
+      if (str_(l.Class) === name) n[str_(l.StudentID)] = (n[str_(l.StudentID)] || 0) + 1;
     });
     return Object.keys(n).sort(function (a, b) { return n[b] - n[a]; });
   };
@@ -1218,23 +1253,23 @@ function ownerToday_(book, cfg, now) {
 
 /** The owner's own Plans rows (not Wix ones), each with an id the page can send back. */
 function ownPlans_(book) {
+  const who = studentResolver_(book);
   return (book.plans || []).map(function (p, i) {
-    return { row: p, id: str_(p.PlanID) || '#' + i, sid: resolveStudentId_(book, p.Student),
+    return { row: p, id: str_(p.PlanID) || '#' + i, sid: who(p.Student),
       plan: str_(p.Plan) || 'Monthly plan', start: dayStr_(p.Start), end: dayStr_(p.End) };
   });
 }
 
 function ownerStudents_(book, cfg, now) {
   const own = ownPlans_(book);
-  const wix = allPlans_(book).filter(function (p) { return str_(p.Note) === 'Wix'; });
+  const ix = ledgerIndex_(book, cfg);
   return {
     ok: true, studio: cfg.studioName, dateLabel: fmtDay_(now.date), today: now.date,
     planChoices: PLAN_CHOICES,
     students: (book.students || []).map(function (s) {
       const sid = str_(s.StudentID);
-      const led = ledgerFor_(book, cfg, sid, now.date);
-      const days = liveLog_(book).filter(function (l) { return str_(l.StudentID) === sid; })
-        .map(function (l) { return dayStr_(l.ClassDate); }).sort();
+      const led = ledgerFor_(book, cfg, sid, now.date, ix);
+      const days = (ix.checkins[sid] || []).map(function (l) { return dayStr_(l.ClassDate); }).sort();
       return {
         id: sid, name: str_(s.Name), email: cleanEmail_(s.Email),
         kind: isKid_(s) ? 'kid' : '', guardian: isKid_(s) ? (guardianEmails_(s.Guardian) || []).join(', ') : '',
@@ -1243,8 +1278,8 @@ function ownerStudents_(book, cfg, now) {
         plans: own.filter(function (p) { return p.sid === sid && (!p.end || p.end >= now.date); }).map(function (p) {
           return { id: p.id, plan: p.plan, start: p.start, startLabel: p.start ? fmtDay_(p.start) : '', future: !!p.start && p.start > now.date };
         }),
-        wixPlan: wix.some(function (p) {
-          return resolveStudentId_(book, p.Student) === sid && (!dayStr_(p.End) || dayStr_(p.End) >= now.date);
+        wixPlan: (ix.plans[sid] || []).some(function (p) {
+          return str_(p.Note) === 'Wix' && (!dayStr_(p.End) || dayStr_(p.End) >= now.date);
         }),
         credits: led.hasPackage ? led.creditsLeft : null,
         expires: led.nextExpiry ? fmtDay_(led.nextExpiry) : '',
@@ -1631,10 +1666,10 @@ function checkinStudent_(book, cfg, req, now, io, opts, student, from, staff, is
     io.append('Log', row);
     return Object.assign(base, { status: 'unscheduled', checkinId: row.CheckinID, already: false, note: note });
   }
+  // Their check-ins today, read once (rows written below are added to it).
+  const today = liveLog_(book).filter(function (l) { return str_(l.StudentID) === sid && dayStr_(l.ClassDate) === now.date; });
   const doneRow = function (c) {
-    return liveLog_(book).filter(function (l) {
-      return str_(l.StudentID) === sid && dayStr_(l.ClassDate) === now.date && str_(l.ClassID) === c.id;
-    })[0] || null;
+    return today.filter(function (l) { return str_(l.ClassID) === c.id; })[0] || null;
   };
   const option = function (a) {
     return Object.assign(classView_(a.klass, now.date), { open: a.open, done: !!doneRow(a.klass) });
@@ -1681,6 +1716,7 @@ function checkinStudent_(book, cfg, req, now, io, opts, student, from, staff, is
       Price: isKid_(student) ? 0 : c.price, Source: source, Status: 'ok', Note: '', By: opts.by || '',
     };
     book.log.push(row);
+    today.push(row);
     io.append('Log', row);
     return Object.assign(classView_(c, now.date), { checkinId: row.CheckinID, already: false });
   });
@@ -1723,13 +1759,12 @@ function declarePayment_(book, cfg, req, now, io) {
 // ------------------------------ owner reports ------------------------------
 
 function studentStats_(book, cfg, today) {
-  const log = liveLog_(book);
+  const ix = ledgerIndex_(book, cfg);
   const monthAgo = addDays_(today, -30);
   return (book.students || []).map(function (s) {
     const sid = str_(s.StudentID);
-    const mine = log.filter(function (l) { return str_(l.StudentID) === sid; });
-    const days = mine.map(function (l) { return dayStr_(l.ClassDate); }).sort();
-    const led = ledgerFor_(book, cfg, sid, today);
+    const days = (ix.checkins[sid] || []).map(function (l) { return dayStr_(l.ClassDate); }).sort();
+    const led = ledgerFor_(book, cfg, sid, today, ix);
     const last = days[days.length - 1] || '';
     return {
       id: sid, name: str_(s.Name), email: cleanEmail_(s.Email), venmo: str_(s.Venmo).replace(/^@/, ''),
@@ -1778,8 +1813,9 @@ const COVERED_LABELS = { plan: 'plan', package: 'class pass', free: 'free class'
 function todayRows_(book, now) {
   const cfg = configFrom_(book.config);
   const log = liveLog_(book).filter(function (l) { return dayStr_(l.ClassDate) === now.date; });
+  const ix = ledgerIndex_(book, cfg);
   const ledgers = {};
-  const ledger = function (sid) { return ledgers[sid] || (ledgers[sid] = ledgerFor_(book, cfg, sid, now.date)); };
+  const ledger = function (sid) { return ledgers[sid] || (ledgers[sid] = ledgerFor_(book, cfg, sid, now.date, ix)); };
   const rows = [['Today, ' + fmtDay_(now.date) + ' — updated ' + fmtTime_(now.minutes) +
     '. Rewritten after every check-in; edits here are overwritten.']];
   const section = function (title, lines) {
